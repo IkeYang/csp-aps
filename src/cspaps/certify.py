@@ -109,14 +109,15 @@ def model_bytes(prob) -> int:
 
 def check_model_memory(prob) -> None:
     """Raise ``CertificateTooLarge`` when building the model would eat into the memory the computer keeps free
-    (``parallel.memory_bytes``: free memory minus max(2 GB, 15 %)); unknown memory: no check."""
+    (available RAM minus the system's reserve); unknown memory: no check."""
+    from .memguard import reserve_floor
     from .parallel import memory_bytes
 
     mem = memory_bytes()
     if mem is None:
         return
     avail, total = mem
-    room = avail - max(2 * 2 ** 30, 0.15 * total)
+    room = avail - reserve_floor(total)
     need = model_bytes(prob)
     if need > room:
         raise CertificateTooLarge(

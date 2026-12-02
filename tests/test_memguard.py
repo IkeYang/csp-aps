@@ -71,6 +71,24 @@ def test_a_reservation_nobody_can_free_fails_at_once(fake_memory):
     assert not r.path
 
 
+@linux_fork
+def test_memory_shortage_reaches_the_pool_caller(fake_memory):
+    with mp.get_context("fork").Pool(1) as pool:
+        pending = pool.apply_async(memguard.reserve, (8 * GB, "aim problem"))
+        with pytest.raises(memguard.MemoryShortage, match="the aim problem needs about") as err:
+            pending.get(timeout=10)
+        assert (err.value.need_bytes, err.value.room_bytes) == (8 * GB, 7 * GB)
+        assert pool.apply_async(abs, (-1,)).get(timeout=10) == 1
+
+
+def test_custom_ram_reserve_applies_to_pool_and_model(fake_memory, monkeypatch):
+    monkeypatch.setenv("CSPAPS_RESERVE_RAM_PCT", "10")
+    assert memguard.reserve_floor(20 * GB) == 2 * GB
+    assert parallel.memory_cap(8, 2 * GB) == 4
+    with memguard.reserve(8 * GB, "aim problem"):
+        pass
+
+
 def _nested(args):
     """Child: hold 3 GB, then ask for 5 GB more. ``go`` orders the second requests."""
     name, ready, go, out = args

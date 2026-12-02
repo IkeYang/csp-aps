@@ -108,14 +108,16 @@ def worker_memory_bytes(estimate: int | None = None) -> int:
 
 def memory_cap(workers: int, per_worker_bytes: int | None = None) -> int:
     """At most as many worker processes as the free memory carries: each is assumed to need
-    ``worker_memory_bytes(per_worker_bytes)``, and max(2 GB, 15 % of RAM) stays free, so the computer does not
-    start swapping and freeze. Large models inside the workers are reserved on top of this (``memguard``)."""
+    ``worker_memory_bytes(per_worker_bytes)``, and the system's memory reserve stays free.
+    Large models inside the workers are reserved on top of this (``memguard``)."""
+    from .memguard import reserve_floor
+
     mem = memory_bytes()
     if mem is None:
         return workers
     avail, total = mem
     per = worker_memory_bytes(per_worker_bytes)
-    reserve = max(2 * 2 ** 30, 0.15 * total)
+    reserve = reserve_floor(total)
     return max(1, min(int(workers), int((avail - reserve) // max(per, 1.0))))
 
 

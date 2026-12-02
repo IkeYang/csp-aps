@@ -97,3 +97,18 @@ def test_the_pair_cache_is_compact_and_exact():
     i2, j2 = pc.get(30.0)  # from the cache
     want2 = {(a, b) for a, b in zip(*np.nonzero((d <= 30.0) & ~np.eye(len(xyz), dtype=bool)))}
     assert set(zip(i2.tolist(), j2.tolist())) == want2
+
+
+def test_a_completed_aps_scenario_releases_unused_pinned_buffers(monkeypatch, small_case):
+    from cspaps.field import build_field
+    from cspaps.layout_value import inner_settings, solve_chain
+    from cspaps.scenarios import build_scenarios
+
+    cp, _ = fake_cupy.install(monkeypatch, 1)
+    released = []
+    pool = cp.get_default_pinned_memory_pool()
+    monkeypatch.setattr(pool, "free_all_blocks", lambda: released.append(True))
+    sset = build_scenarios(small_case)
+    out = solve_chain(small_case, build_field(small_case), sset, [0], inner_settings(small_case))
+    assert out[0][1].scenario_id == sset.ids[0]
+    assert released == [True]

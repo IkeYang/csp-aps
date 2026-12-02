@@ -40,10 +40,22 @@ class MemoryShortage(MemoryError):
         self.need_bytes = int(need_bytes)
         self.room_bytes = int(room_bytes)
 
+    def __reduce__(self):
+        # The pool's result thread must be able to reconstruct a worker's exception.
+        return type(self), (str(self), self.need_bytes, self.room_bytes)
+
+
+def reserve_percent() -> int:
+    """Percentage of host RAM to leave unused (default 15)."""
+    try:
+        return min(100, max(0, int(os.environ.get("CSPAPS_RESERVE_RAM_PCT", "15"))))
+    except ValueError:
+        return 15
+
 
 def reserve_floor(total: int) -> int:
-    """Memory always left to the system and the user's other programs: max(2 GB, 15 %)."""
-    return int(max(2 * GB, 0.15 * total))
+    """Memory left to the system: at least 2 GiB and the configured percentage."""
+    return max(2 * GB, reserve_percent() * total // 100)
 
 
 def prefer_oom_kill(score: int) -> None:

@@ -10,7 +10,8 @@ from . import fake_cupy
 from .conftest import ROOT, small_case_dict
 
 GUI = str(Path(ROOT) / "src" / "cspaps" / "gui_app.py")
-KEYS = ("CSPAPS_GPU", "CSPAPS_GPUS", "CSPAPS_GPU_DEVICES", "CSPAPS_WORKERS", "CSPAPS_GPU_SEARCH", "CSPAPS_GPU_DEVICE")
+KEYS = ("CSPAPS_GPU", "CSPAPS_GPUS", "CSPAPS_GPU_DEVICES", "CSPAPS_WORKERS", "CSPAPS_GPU_SEARCH", "CSPAPS_GPU_DEVICE",
+        "CSPAPS_RESERVE_RAM_PCT", "CSPAPS_RESERVE_VRAM_PCT")
 
 
 @pytest.fixture
@@ -120,3 +121,14 @@ def test_the_sidebar_states_the_memory_per_process_for_this_field(monkeypatch, a
     assert f"当前镜场 {n:,} 面：每个进程求解时约占 {per / gb:.1f} GB" in text
     assert f"最优性证书另需约 {n * k * CERTIFICATE_BYTES_PER_CANDIDATE / gb:.0f} GB" in text
     assert f"最多同时启动 2 个进程（每个按 {per / gb:.1f} GB 估计" in text
+
+
+def test_ram_and_vram_reserves_are_adjustable(monkeypatch, app):
+    fake_cupy.install(monkeypatch, 2)
+    at = app().run()
+    at.sidebar.number_input(key="reserve_ram_pct").set_value(10)
+    at.sidebar.number_input(key="reserve_vram_pct").set_value(8).run()
+    assert not at.exception
+    assert os.environ["CSPAPS_RESERVE_RAM_PCT"] == "10"
+    assert os.environ["CSPAPS_RESERVE_VRAM_PCT"] == "8"
+    assert "每张显卡预留 8% 显存" in _captions(at)

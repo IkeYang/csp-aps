@@ -4994,6 +4994,7 @@ def _device_summary() -> str:
 def _resources() -> None:
     """Compute resources: CPU / GPU, which GPUs, how many processes -- always visible in the sidebar."""
     from cspaps import backend
+    from cspaps.memguard import reserve_floor, reserve_percent
     from cspaps.parallel import available_cpus, cpu_count, memory_bytes, memory_cap, reserved_cpus
 
     inv = backend.gpu_inventory()
@@ -5038,6 +5039,18 @@ def _resources() -> None:
         if int(reserve) != reserved_cpus(cpus):
             os.environ["CSPAPS_RESERVE_CPUS"] = str(int(reserve))
             st.rerun()
+        with st.expander("内存与显存余量"):
+            ram_reserve = st.number_input("系统内存预留（%）", min_value=0, max_value=100, step=1,
+                                          value=reserve_percent(), key="reserve_ram_pct",
+                                          help="至少预留 2 GiB。进程池与大模型分配使用同一余量。")
+            if ram_reserve != reserve_percent():
+                os.environ["CSPAPS_RESERVE_RAM_PCT"] = str(ram_reserve)
+            if devs:
+                gpu_reserve = st.number_input("每张显卡显存预留（%）", min_value=1, max_value=99, step=1,
+                                              value=backend.gpu_reserve_percent(), key="reserve_vram_pct",
+                                              help="同一张显卡上的进程平分余下的显存预算。")
+                if gpu_reserve != backend.gpu_reserve_percent():
+                    os.environ["CSPAPS_RESERVE_VRAM_PCT"] = str(gpu_reserve)
         avail = available_cpus()
         w_now = _workers_now()
         w = st.number_input("并行进程数（同时求解的工况数）", min_value=1, max_value=max(cpus, w_now), value=w_now, step=1,
@@ -5054,9 +5067,9 @@ def _resources() -> None:
         if n_field:
             st.caption(f"当前镜场 {n_field:,} 面：每个进程求解时约占 {per / 2 ** 30:.1f} GB 内存；最优性证书另需约 "
                        f"{cert / 2 ** 30:.0f} GB，多个进程同时要时按剩余内存排队，内存不够就跳过证书，不会把电脑内存用光。")
-        if cap < int(w):
-            st.caption(f"按当前可用内存，最多同时启动 {cap} 个进程（每个按 {per / 2 ** 30:.1f} GB 估计，留出 15% 内存；"
-                       "环境变量 CSPAPS_WORKER_MEM_GB 可改估计值）。")
+        if mem is not None and cap < int(w):
+            st.caption(f"按当前可用内存，最多同时启动 {cap} 个进程（每个按 {per / 2 ** 30:.1f} GB 估计，"
+                       f"预留 {reserve_floor(mem[1]) / 2 ** 30:.1f} GiB 系统内存）。")
         if int(w) != w_now:
             os.environ["CSPAPS_WORKERS"] = str(int(w))  # the depths use it too
             data = st.session_state["case_dict"]
@@ -5066,7 +5079,7 @@ def _resources() -> None:
             st.rerun()
         gpus = backend.selected_gpus()
         st.caption(f"将使用：{_device_summary()}。计算进程以较低优先级运行，前台操作不受影响"
-                   + ("；每张显卡留出 15% 显存。" if gpus else "。"))
+                   + (f"，每张显卡预留 {backend.gpu_reserve_percent()}% 显存。" if gpus else "。"))
         if gpus and w > len(gpus):
             st.caption(f"每张卡约 {-(-int(w) // len(gpus))} 个进程：建议先在本机运行 `nvidia-cuda-mps-control -d`，"
                        "让它们的显卡计算同时进行。")

@@ -121,10 +121,14 @@ class _Module(types.ModuleType):
         self.cuda = types.SimpleNamespace(Device=Device, runtime=runtime,
                                           memory=types.SimpleNamespace(OutOfMemoryError=OutOfMemoryError))
         self._pool = MemoryPool()
+        self._pinned_pool = MemoryPool()
         self.linalg = types.SimpleNamespace(norm=self._fn(np.linalg.norm, "linalg.norm"))
 
     def get_default_memory_pool(self):
         return self._pool
+
+    def get_default_pinned_memory_pool(self):
+        return self._pinned_pool
 
     def RawKernel(self, code, name, options=()):  # noqa: N802 - CuPy's name
         """A CUDA kernel run as its C++ build (sources written for ``gpu_search``'s CPU emulation)."""
@@ -218,7 +222,7 @@ def install(monkeypatch, n_devices: int = 2):
         monkeypatch.setitem(sys.modules, name, mod)
     monkeypatch.setenv("CSPAPS_GPU", "1")
     monkeypatch.setattr(backend, "_cupy", lambda: fake)
-    monkeypatch.setattr(backend, "_CONFIGURED", set())
+    monkeypatch.setattr(backend, "_CONFIGURED", {})
     _STATE.update(strict_host=True, devices_used=[], current=0, limits={}, max_bytes=None, oom=0, freed=0)
     monkeypatch.setattr(sys.modules[__name__], "_STATE", _STATE)
     return fake, _STATE

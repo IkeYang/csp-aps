@@ -186,21 +186,29 @@ def _share() -> int:
         return 1
 
 
-_CONFIGURED: set = set()
-GPU_MEMORY_FRACTION = 0.85  # of each GPU's memory for all calculation processes on it: the rest stays free
+_CONFIGURED: dict[int, float] = {}
+GPU_MEMORY_FRACTION = 0.85  # default fraction for all calculation processes on each GPU
+
+
+def gpu_reserve_percent() -> int:
+    """Percentage of each GPU's memory to set aside for display and other programs."""
+    default = round(100 * (1.0 - GPU_MEMORY_FRACTION))
+    try:
+        return min(99, max(1, int(os.environ.get("CSPAPS_RESERVE_VRAM_PCT", default))))
+    except ValueError:
+        return default
 
 
 @contextlib.contextmanager
 def _device(cp):
-    """This process's device as the current one; on first use caps the memory pool at its share of
-    ``GPU_MEMORY_FRACTION`` of the GPU's memory."""
+    """Use the assigned device and cap its memory pool at this process's share."""
     dev = device_for_this_process() or 0
+    fraction = (100 - gpu_reserve_percent()) / (100 * _share())
     with cp.cuda.Device(dev):
-        if dev not in _CONFIGURED:
-            _CONFIGURED.add(dev)
-            share = _share()  # also with one process per GPU: the display and other programs keep some memory
+        if _CONFIGURED.get(dev) != fraction:
             with contextlib.suppress(Exception):
-                cp.get_default_memory_pool().set_limit(fraction=GPU_MEMORY_FRACTION / share)
+                cp.get_default_memory_pool().set_limit(fraction=fraction)
+                _CONFIGURED[dev] = fraction
         yield dev
 
 
@@ -249,6 +257,14 @@ OOM_FALLBACKS: list[str] = []  # GPU steps that ran out of device memory and wer
 def _is_out_of_memory(exc: BaseException) -> bool:
     text = f"{type(exc).__name__} {exc}".lower()
     return "outofmemory" in text.replace(" ", "") or "out of memory" in text or "memoryallocation" in text
+
+
+def free_pinned_memory() -> None:
+    """Release unused page-locked host buffers while keeping the device cache warm."""
+    cp = _cupy()
+    if cp is not None:
+        with contextlib.suppress(Exception):
+            cp.get_default_pinned_memory_pool().free_all_blocks()
 
 
 def free_device_memory() -> None:

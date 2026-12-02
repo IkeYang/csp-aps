@@ -777,6 +777,10 @@ def optimize_layout(
         say("cancelled: reviewing the best layouts found so far")
     except _BayesDone:
         cancelled = stop()
+    except BaseException:
+        if pl is not None:
+            pl.terminate()
+        raise
     finally:
         if pl is not None:
             pl.close()

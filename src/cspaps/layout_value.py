@@ -815,6 +815,8 @@ def _rescaled_plan(case: Case, fld: Field, el: float, az: float, dni: np.ndarray
 def solve_chain(case: Case, fld: Field, sset, chain: list[int], settings: InnerSettings, grid=None,
                 keep_flux: bool = True) -> list[tuple[int, "ScenarioRecord"]]:
     """Solve the scenarios of ``chain`` in order, reusing what ``settings.reuse`` allows (see InnerSettings)."""
+    from .backend import free_pinned_memory
+
     grid = grid or build_grid(case.receiver, settings.grid_shape[1], settings.grid_shape[0])
     s = sset.samples
     out = []
@@ -825,6 +827,7 @@ def solve_chain(case: Case, fld: Field, sset, chain: list[int], settings: InnerS
         el, az = float(s.elevation[i]), float(s.azimuth[i])
         key = _direction(sset, i)
         if settings.reuse in ("responses", "full") and key != key_rs and el > 0:
+            rs = None  # drop the previous direction's reservation before building its replacement
             rs, key_rs = inner_response(case, fld, el, az, settings, grid), key
         dni = sset.dni_at(i, fld.xyz[:, :2])
         plan = None
@@ -845,6 +848,7 @@ def solve_chain(case: Case, fld: Field, sset, chain: list[int], settings: InnerS
         prev = plan
         out.append((i, ScenarioRecord(sset.ids[i], sset.map_id(i), float(s.weight_h[i]), el, az, float(s.dni[i]),
                                       plan, float(s.actual_hours[i]), s.map_of(i).digest())))
+        free_pinned_memory()  # each worker can cache several GiB of host buffers per large APS solve
     return out
 
 
@@ -887,9 +891,8 @@ def evaluate_layout_value(case: Case, xyz: np.ndarray, sset, name: str = "layout
     chains = scenario_chains(sset, settings)
     if nw > 1 and n_s_run > 1 and len(chains) > 1:
         tasks = [(case, xyz, ids, sset, chain, settings, keep_flux) for chain in chains]
-        p = pool(min(nw, len(tasks)), probe=(_scenario_chunk, tasks[0]),
-                 per_worker_bytes=_worker_bytes(case, settings, len(xyz)))
-        try:
+        with pool(min(nw, len(tasks)), probe=(_scenario_chunk, tasks[0]),
+                  per_worker_bytes=_worker_bytes(case, settings, len(xyz))) as p:
             done = 0
             for out in p.imap_unordered(_scenario_chunk, tasks):
                 for i, rec in out:
@@ -898,11 +901,7 @@ def evaluate_layout_value(case: Case, xyz: np.ndarray, sset, name: str = "layout
                 if progress:
                     progress(f"APS scenarios {name}: {done}/{n_s}")
                 if stop():
-                    p.terminate()  # keep what is finished; the rest is reported as not solved
-                    break
-        finally:
-            p.close()
-            p.join()
+                    break  # exiting the pool stops the remaining work
     elif n_s_run:
         fld = Field(xyz, ids)
         grid = build_grid(case.receiver, settings.grid_shape[1], settings.grid_shape[0])
@@ -985,9 +984,8 @@ def evaluate_layout_values(case: Case, layouts: dict, sset, settings: InnerSetti
     tasks = [(case, norm[n][0], norm[n][1], sset, chain, settings, keep_flux, n) for n in names for chain in chains]
     results = {n: [None] * len(sset) for n in names}
     if not stop():
-        p = pool(min(nw, len(tasks)), probe=(_layout_chunk, tasks[0]),
-                 per_worker_bytes=_worker_bytes(case, settings, max(len(v[0]) for v in norm.values())))
-        try:
+        with pool(min(nw, len(tasks)), probe=(_layout_chunk, tasks[0]),
+                  per_worker_bytes=_worker_bytes(case, settings, max(len(v[0]) for v in norm.values()))) as p:
             done = {n: 0 for n in names}
             for name, out in p.imap_unordered(_layout_chunk, tasks):
                 for i, rec in out:
@@ -997,11 +995,7 @@ def evaluate_layout_values(case: Case, layouts: dict, sset, settings: InnerSetti
                     progress(f"APS scenarios, all layouts: {sum(done.values())}/{len(sset) * len(names)} "
                              f"({name} {done[name]}/{len(sset)})")
                 if stop():
-                    p.terminate()
                     break
-        finally:
-            p.close()
-            p.join()
     return {n: _finish_value(case, n, norm[n][0], norm[n][1], results[n], sset, settings, lam_l, t0, tags.get(n),
                              stop, progress, nw) for n in names}
 
