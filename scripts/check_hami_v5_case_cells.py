@@ -2,13 +2,17 @@
 """Recompute the recorded same-cell case comparisons used by the V5 UI."""
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
 from cspaps.hami_v5 import catalog
 
 
-def run():
+DEFAULT_OUT = Path("results/hami_v5/acceptance/case-cell-audit.json")
+
+
+def run(out=DEFAULT_OUT):
     checks = []
 
     def compare(case, at, left, right, expected_cell, expected_margin):
@@ -33,7 +37,7 @@ def run():
     compare("B", 112, "aps", "hold", 43032, 126.174489)
     compare("M", 142.28125, "aps", "fixed", 44567, 0.347141)
 
-    out = Path("results/hami_v5/acceptance/case-cell-audit.json")
+    out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(dict(checks=checks, source="sealed V4 case optical archives",
                                    method="same stored dense grid cell, independent per-mirror Gaussian footprint sum",
@@ -43,4 +47,6 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="指定核验 JSON 文件路径")
+    run(parser.parse_args().out)

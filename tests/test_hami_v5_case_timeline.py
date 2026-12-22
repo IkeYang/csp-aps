@@ -1,7 +1,10 @@
 """Case playback chart data follows the sealed branch clock."""
+import pytest
+
 from cspaps.hami_v5.catalog import frame, scene, timeline
 
 
+@pytest.mark.hami_archive
 def test_case_timeline_returns_sealed_thermal_and_optical_series():
     result = timeline("B", "aps")
     assert result["case"] == "B" and result["branch"] == "aps"

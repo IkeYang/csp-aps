@@ -14,22 +14,27 @@ from .afd import ALL
 from .transient import EventClock
 
 
-def duration(t,y):
-    """Positive interval length and first/last boundary. Repeated timestamps denote jumps."""
-    v,w=y[:-1],y[1:]
-    dt=np.diff(t)
-    good=(dt>0)&np.isfinite(v)&np.isfinite(w)&((v>0)|(w>0))
-    if not good.any():
-        return 0.,None,None
-    start=t[:-1][good].copy()
-    end=t[1:][good].copy()
-    v,w=v[good],w[good]
-    cross=(v>0)!=(w>0)
-    fraction=np.divide(v,v-w,where=cross,out=np.zeros_like(v,dtype=float))
-    point=start+fraction*(end-start)
-    start[v<=0]=point[v<=0]
-    end[w<=0]=point[w<=0]
-    return float(np.sum(end-start)),float(start[0]),float(end[-1])
+def duration(t, y):
+    """Union of positive intervals, interpolating each channel independently.
+
+    Per continuous step each affine channel can occupy a prefix, a suffix,
+    or the entire step. Repeated timestamps denote instantaneous changes.
+    """
+    t = np.asarray(t, dtype=float)
+    y = np.asarray(y, dtype=float)
+    if y.ndim < 1 or y.shape[0] != len(t) or np.any(np.diff(t) < 0):
+        raise ValueError("时轴与超限序列不一致")
+    if len(t) < 2 or y.size == 0:
+        return 0., None, None
+    y = y.reshape(len(t), -1)
+    v, w = y[:-1], y[1:]
+    finite = np.isfinite(v) & np.isfinite(w)
+    crossing = finite & ((v > 0) != (w > 0))
+    root = np.divide(v, v - w, out=np.zeros_like(v), where=crossing)
+    prefix = np.where(finite & (v > 0), np.where(w > 0, 1., root), 0.).max(axis=1)
+    suffix = np.where(finite & (w > 0), np.where(v > 0, 1., 1. - root), 0.).max(axis=1)
+    dt = np.diff(t)
+    return interval_union(t[1:], dt, dt * prefix, dt * suffix)
 
 
 @njit(cache=True)
@@ -275,7 +280,7 @@ def thermal_audit(run,ts,salt,flow,corr):
     rows=[]
     for i,mass in enumerate(MASS):
         a=outlets[:,i]
-        duration_s,start,until=duration(ts,a.max(axis=1)-SALT_OUTLET_DESIGN_C)
+        duration_s,start,until=duration(ts,a-SALT_OUTLET_DESIGN_C)
         row=dict(experiment=run.eid,mass_kg=mass,over_temp_s=duration_s,
                  first_hot_s=start,last_hot_s=until,within_limit=bool(a.max()<=SALT_OUTLET_DESIGN_C),
                  valid_domain=bool(np.isfinite(corr[:,i]).all()))
@@ -286,7 +291,7 @@ def thermal_audit(run,ts,salt,flow,corr):
                         "over_"+branch+"_s":above,"min_"+branch+"_c":a[:,k].min(),
                         "end_"+branch+"_c":a[-1,k]})
         rows.append(row)
-    duration_s,start,until=duration(ts,outlets.max(axis=(1,2))-SALT_OUTLET_DESIGN_C)
+    duration_s,start,until=duration(ts,outlets-SALT_OUTLET_DESIGN_C)
     # A recovered transient must have passed the peak, with the final minute
     # free of excursions or a reported truncation flag.
     truncated=(outlets[-1].max()>SALT_OUTLET_DESIGN_C or

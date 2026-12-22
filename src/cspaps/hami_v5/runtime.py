@@ -14,7 +14,9 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from ..hami import PANEL_NAMES, PATH_INDEX, SALT_INLET_C, SALT_OUTLET_DESIGN_C
-from ..hami_v4.physics import advance, pump_ramp
+from ..hami_v4.physics import advance
+from ..hami_v4.spec import digest
+from .events import LEAD, TRAVEL, event_times, thermal_path
 from ..hami_v4.spec import HORIZON, PERIOD
 from . import FORECAST_SCHEMA, FRAME_SCHEMA, NOTICE, VERSION
 from .capture import Capture
@@ -22,7 +24,7 @@ from .contract import FRESH_SECONDS, FileFeed, file_frame, iso
 from .execution import VirtualExecution
 from .forecast import Forecast, PREVIEWS, Seed
 from .journal import Journal
-from .model import BASE_START, DAY_ID, MODEL_NAME, DayModel, delayed_target
+from .model import BASE_START, DAY_ID, MODEL_NAME, SAMPLE, DayModel
 
 LOG = logging.getLogger("hami.v5")
 INTERVAL = 1.0
@@ -53,13 +55,20 @@ def branch_rows(m, optics, temp, flow, target, limit, valid):
 
 def monitoring_frame(model, session, seq, wall, optics, temp, flow, demand, weather, moving):
     afd, valid_map = model.limit(temp, flow)
-    valid = model.window(optics.seconds) and bool(valid_map.all())
+    inside = model.window(optics.seconds)
+    valid = (inside and bool(valid_map.all()) and bool(np.isfinite(afd).all() and np.all(afd >= 0))
+             and bool(np.isfinite(flow).all() and (flow > 0).all() and np.isfinite(temp).all()))
     q = optics.q[0]
     margin = model.sc.check * afd - q
     local = int(margin.argmin()) if valid else None
     lim = float(margin[local]) if local is not None else None
+    spot = model.witness_result(optics,temp,flow) if valid and hasattr(model,"witness_result") else None
+    governing = spot is not None and spot["margin"] < lim
+    if governing:
+        lim = spot["margin"]
     outlet = float(temp[:, -1].max())
-    status = "standby" if not model.window(optics.seconds) else (
+    outside = "withdrawing" if optics.ctrl.on.any() else "standby"
+    status = outside if not inside else (
         "invalid" if not valid else "risk" if lim < 0.0 or outlet > SALT_OUTLET_DESIGN_C else "tracking"
     )
     slot = optics.ctrl.slot
@@ -67,21 +76,34 @@ def monitoring_frame(model, session, seq, wall, optics, temp, flow, demand, weat
     scenename = f"{session}-{seq:08d}"
     return dict(
         schema=FRAME_SCHEMA, source="virtual", provenance="virtual-model", model=MODEL_NAME,
+        dataset="synthetic" if SAMPLE else "candidate",
         session=session, seq=seq, sampledAt=iso(wall), receivedAt=iso(time.time()),
         simAt=model.civil(optics.seconds), simSecond=optics.seconds, simDay=model.day_index(optics.seconds),
-        quality="good", qualityReason=None, metrics=dict(
+        quality="good", qualityReason=None, limits=dict(check=model.sc.check,
+            solve=getattr(model.sc, "work", None), outletC=SALT_OUTLET_DESIGN_C, basis="incident"),
+        metrics=dict(available=int(model.s.available.sum()) if hasattr(model.s, "available") else None,
             powerMW=float(optics.heat_mw.sum()), mirrors=int(optics.ctrl.on.sum()), margin=lim,
             outletC=outlet, dni=float(optics.dni * optics.transmission.mean()),
             shaded=int(np.count_nonzero(optics.ctrl.on & (optics.transmission < .95))),
         ),
         salt=branch_rows(model, optics, temp, flow, demand, afd, valid),
         plan=dict(day=model.day, slot=slot, mask=optics.ctrl.id, moving=moving,
+                  cutoff=model.civil(model.cutoff) if hasattr(model, "cutoff") else None,
+                  withdrawal=outside == "withdrawing" and not inside, leadSeconds=LEAD,
                   startsAt=(model.info["rows"][slot]["time"] if slot is not None else None),
                   nextAt=model.civil(change), nextIn=change - optics.seconds,
                   nextMask=following.id, scenario=model.sc.code, scenarioId=model.sc.id),
-        current=dict(state=status, panel=PANEL_NAMES[model.s.grids[0].panel[local]] if local is not None else None,
-                     peakFD=float(q.max()), maxUtil=float(np.max(np.divide(q, afd, out=np.zeros_like(q), where=afd > 0)))
-                     if valid else None, afdValid=valid, grid=list(model.s.grids[0].shape)),
+        current=dict(state=status, panel=spot["panel"] if governing else
+                     PANEL_NAMES[model.s.grids[0].panel[local]] if local is not None else None,
+                     witness=spot, governing="witness" if governing else "grid" if valid else None,
+                     gridMargin=float(margin[local]) if valid else None,
+                     peakFD=max(float(q.max()),spot["peak"] if spot else 0.),
+                     maxUtil=max(float(np.max(q[afd > 0] / afd[afd > 0])), (spot or {}).get("ratio") or 0.)
+                     if valid and (afd > 0).any() else None, afdValid=valid, grid=list(model.s.grids[0].shape),
+                     rawMargin=min(float((afd - q).min()),spot["raw"] if spot else np.inf) if valid else None,
+                     overReserve=int((margin < 0).sum()) + (spot["overReserve"] if spot else 0) if valid else None,
+                     overRaw=int((q > afd).sum()) + (spot["overRaw"] if spot else 0) if valid else None,
+                     overTemperature=bool(outlet > SALT_OUTLET_DESIGN_C) if inside else None),
         weather=dict(name=weather.settings["weather"], pump=weather.pump, clearDni=float(optics.dni)),
         scene=dict(id=scenename, layout=model.geometry()["id"], basis=MODEL_NAME),
         notice=NOTICE,
@@ -102,9 +124,11 @@ class Monitor:
         self.session = "VT-" + uuid.uuid4().hex[:10]
         self.seq = 0
         self.generation = 0
+        self.invalid_reason = None
+        self.last_wall = None
         self.paused = False
         self.v_status = "warming"
-        self.v_reason = "正在校验日计划和 14,500 面候选镜"
+        self.v_reason = "正在校验日计划与镜位"
         self.f_status = self.feed.status(self.started, self.clock0)
         self.f_current = None
         self.trace, self.scenes = deque(maxlen=720), OrderedScene(maximum=10)
@@ -171,19 +195,35 @@ class Monitor:
             raise value
         return value
 
-    def invalidate(self):
+    def invalidate(self, reason="输入或镜单已更新"):
+        """Atomically retire published and in-flight products, keeping evidence."""
         with self.lock:
+            published = self.forecast
+            in_flight = self.seed is not None and self.seed.generation == self.generation
             self.generation += 1
             self.forecast, self.trials, self.preview_cache = None, {}, {}
             self.forecast_mono = None
-        self.next_forecast = 0
+            self.next_forecast = 0
+            self.invalid_reason = reason
+            if published or in_flight:
+                self.metrics["revokedForecasts"] += 1
+                self.journal.notice("virtual", self.session, time.time(), "forecast_revoked", reason,
+                                    self.physics_clock, forecast=(published or {}).get("id"),
+                                    generation=self.generation, pending=in_flight)
+
+    def _inputs(self, control):
+        """Do not include ordinary sampling ticks in the dependency revision."""
+        return digest(dict(session=self.session, day=self.model.day, plan=control.id,
+                           layout=self.model.geometry()["id"], limit=self.model.sc.id,
+                           check=self.model.sc.check, weather=self.weather.settings,
+                           version=getattr(self.weather, "version", None), model=MODEL_NAME))
 
     def _gap(self, missing, seconds, wall):
         """Invalidate both pending and published advice before accepting commands."""
         if not missing:
             return
         self.metrics["missedTicks"] += missing
-        self.invalidate()
+        self.invalidate("逐秒采样中断")
         first = seconds - missing * INTERVAL
         if self.execution is not None:
             self.execution.gap(first, seconds, wall)
@@ -217,6 +257,7 @@ class Monitor:
             if not (plan / "schedule.sha.json").is_file() or not (plan / "schedule.zip").is_file():
                 raise ValueError("这份计划尚无已封存的逐镜镜单")
             self.day_selection = dict(id=identifier, state="loading", reason="正在独立校验日计划的镜单、限值及镜位")
+            self.invalidate("正在切换日计划")
             self.day_future = self.day_loader.submit(self._load_day, identifier, seconds % 86400.)
             return dict(ok=True, **self.day_selection)
         if command == "simulate-weather":
@@ -229,7 +270,7 @@ class Monitor:
             change = self.model.weather({k: v for k, v in data.items() if k != "action"}, seconds + 4,
                                         self.generation + 1)
             self.weather = change
-            self.invalidate()
+            self.invalidate("天气或泵响应已切换")
             self.journal.notice("virtual", self.session, wall, "scenario", "切换虚拟天气与泵响应", seconds)
             return dict(ok=True, weather=change.settings, startsAt=self.model.civil(change.since))
         if command == "simulate-feedback":
@@ -246,12 +287,19 @@ class Monitor:
                 assessment = self.current("virtual")["assessment"]
                 advice = self.trials.get(identifier, {}).get("advice")
             if (self.paused or not assessment.get("virtualExecutable") or assessment["forecastId"] != identifier
-                    or advice is None or self.execution.ctrl.id != assessment["initialPlan"]):
+                    or advice is None or self.execution.ctrl.id != assessment["initialPlan"]
+                    or self.day_future is not None or self.frame["simSecond"] != seconds
+                    or assessment.get("session") != self.session or assessment.get("generation") != self.generation
+                    or assessment.get("inputs") != self._inputs(self.execution.ctrl)
+                    or not advice.valid or not advice.summary["feasible"]
+                    or advice.intervention.control.id != assessment["option"]["plan"]
+                    or advice.intervention.end - seconds < LEAD
+                    or self.frame["current"]["state"] != "tracking"):
                 raise ValueError("此建议已过期、镜单有变化或需要新鲜虚拟输入")
             task = self.execution.schedule_advice(advice.intervention, identifier, seconds, wall)
             if task is None:
                 raise ValueError("当前虚拟镜单已经满足目标镜位")
-            self.invalidate()
+            self.invalidate("已受理虚拟建议，禁止重放")
             return dict(ok=True, id=task.id, startsAt=self.model.civil(task.start),
                         takesEffectAt=self.model.civil(task.scheduled))
         raise ValueError("未知本机虚拟试验")
@@ -363,26 +411,54 @@ class Monitor:
 
     def _step(self, seconds, wall, mono):
         model, weather = self.model, self.weather
+        if ((self.previous is not None and seconds <= self.previous.seconds)
+                or (self.last_wall is not None and wall < self.last_wall)):
+            self.invalidate("采样时间倒退或重复")
+            self._virtual_health("invalid", "采样时钟未单调推进", wall, seconds)
+            return
+        if self.frame_mono is not None and mono - self.frame_mono > FRESH_SECONDS and not self.paused:
+            self.invalidate("采样失去时效")
+        self.last_wall = wall
         active = self.execution.active()
+        motion = self.execution.pending
         control = self.execution.tick(seconds, wall, not self.paused)
         moving = self.execution.active()
         if active != moving or (self.previous is not None and control.id != self.previous.ctrl.id and not moving):
             self.invalidate()
         optics = model.optical(seconds, control, weather)
+        left_risk = False
         demand = model.setpoint(optics, weather)
         if self.previous is None:
             self.temp = model.initial_thermal(optics)
             self.trace.append((seconds - 120., tuple(self.flow)))
         else:
-            dt = seconds - self.previous.seconds
-            # Integrate [previous, current] with the command available at
-            # the left endpoint, exactly as the 1 s forecast pump integrator.
-            target = delayed_target(self.trace, self.previous.seconds, weather.settings["pump_delay"])
-            ramp, mid = pump_ramp(self.flow, np.stack([target, target]), dt, weather.settings["up"],
-                                  weather.settings["down"])
-            self.temp = advance(np.array([0., dt]), self.temp, mid,
-                                np.stack([self.previous.heat_mw, optics.heat_mw]), model.inventory, PATH_INDEX)[-1]
-            self.flow = ramp[-1]
+            prev = self.previous
+            jumps = [motion.scheduled] if motion and prev.seconds < motion.scheduled <= seconds else []
+            boundaries = [motion.start] if motion else []
+            if motion and motion.start < seconds and motion.scheduled > prev.seconds:
+                boundaries.extend(np.arange(motion.start, motion.scheduled, .5))
+            ts = event_times(prev.seconds, seconds, boundaries, jumps,
+                             step=1 if seconds-prev.seconds <= 30 else seconds-prev.seconds)
+            light = [prev]
+            for i, t in enumerate(ts[1:-1], 1):
+                c = motion.state(t, before=ts[i+1] == t) if motion else prev.ctrl
+                light.append(model.optical(t, c, weather))
+            light.append(optics)
+            heat = np.stack([o.heat_mw for o in light])
+            targets = np.stack([model.setpoint(o, weather) for o in light])
+            times, points = zip(*self.trace)
+            fine, _, flow, temp = thermal_path(ts, heat, targets, times, points, weather.settings,
+                                               self.flow, self.temp, model.inventory)
+            for i, t in enumerate(ts[1:-1], 1):
+                self.trace.append((t, tuple(targets[i])))
+                ix = np.searchsorted(fine, t)
+                limit, ok = model.limit(temp[ix], flow[ix])
+                spot = model.witness_result(light[i],temp[ix],flow[ix]) if hasattr(model,"witness_result") else None
+                if (not ok.all() or not np.isfinite(limit).all() or (spot and spot["margin"]<0)
+                        or np.any(light[i].q[0] > model.sc.check * limit)
+                        or temp[ix, :, -1].max() > SALT_OUTLET_DESIGN_C):
+                    left_risk = True
+            self.temp, self.flow = temp[-1], flow[-1]
         self.trace.append((seconds, tuple(demand)))
         self.previous = optics
         self.physics_clock = seconds
@@ -392,7 +468,19 @@ class Monitor:
         frame = monitoring_frame(model, self.session, self.seq, wall, optics, self.temp, self.flow, demand, weather, moving)
         afd, _ = model.limit(self.temp, self.flow)
         valid = frame["current"]["afdValid"]
-        self.execution.check(optics, afd, valid, self.temp, wall, True)
+        state = frame["current"]["state"]
+        if state != "tracking" or left_risk:
+            reason = ("动作区间中存在未通过的光热状态" if left_risk else
+                      {"risk": "当前采样越线", "invalid": "当前限值或通盐状态失效",
+                       "standby": "进入计划外待机", "withdrawing": "计划外仍有在投"}[state])
+            if left_risk:
+                frame["current"]["intervalRisk"] = True
+                self.journal.notice("virtual", self.session, wall, "interval_risk", reason, seconds)
+            if self.invalid_reason != reason or self.forecast or self.trials or self.preview_cache:
+                self.invalidate(reason)
+        elif self.forecast and self.forecast.get("inputs") not in (None, self._inputs(control)):
+            self.invalidate("输入版本已变更")
+        self.execution.check(optics, afd, valid, self.temp, wall, True, witness=frame["current"]["witness"])
         self.capture.stage(model, frame, optics, afd if valid else np.full_like(afd, np.nan), self.temp, self.flow, valid)
         with self.lock:
             self.frame = frame
@@ -400,12 +488,14 @@ class Monitor:
             self.scenes.put(frame["scene"]["id"], (frame, optics, self.temp, self.flow))
         self.journal.sample(frame, wall)
         self._virtual_health("good", None, wall, seconds)
-        if self.future is None and not moving and seconds >= self.next_forecast:
+        if (self.future is None and not moving and state == "tracking" and not left_risk
+                and self.day_future is None and seconds >= self.next_forecast):
             history = list(self.trace)
             times, points = zip(*history)
             issue = Seed(seconds, optics, self.temp, self.flow, times, points, weather,
                          self.session, self.seq, wall, self.generation)
             self.seed = issue
+            self.seed_inputs = self._inputs(control)
             self.future = self.executor.submit(self.solver.run, issue)
             self.next_forecast = seconds + PERIOD
             self.metrics["issuedForecasts"] += 1
@@ -423,7 +513,10 @@ class Monitor:
             LOG.exception("Forecast failed")
             outcome = dict(state="invalid", reason="本轮数值预测失败，等待下一轮", previews={})
         if (seed.generation != self.generation or self.paused or self.previous is None
-                or seed.optics.ctrl.id != self.previous.ctrl.id):
+                or seed.session != self.session or seed.optics.ctrl.id != self.previous.ctrl.id
+                or self.seed_inputs != self._inputs(self.previous.ctrl)
+                or not self.frame or self.frame["current"]["state"] != "tracking"
+                or self._virtual_quality()[0] != "good" or self.execution.active()):
             self.metrics["discardedForecasts"] += 1
             return
         trials = outcome.pop("previews")
@@ -433,25 +526,30 @@ class Monitor:
                                down=seed.weather.settings["down"], mode=seed.weather.pump),
                      horizon=HORIZON, cycle=PERIOD, publishedOffset=max(0.0, wall - seed.issued))
         option = outcome.get("option")
-        if wall - seed.issued > PERIOD:
+        if wall - seed.issued > PERIOD or wall < seed.issued:
             outcome.update(state="invalid", reason="本轮预测发布超时，等待新观测", option=None)
             trials = {}
             self.metrics["lateForecasts"] += 1
-        elif option is not None and option["startOffset"] <= wall - seed.issued:
+        elif option is not None and option["origin"] == "aps" and (
+                option["startOffset"] - (wall - seed.issued) < 2
+                or option["effectiveOffset"] - (wall - seed.issued) < LEAD):
             outcome.update(state="insufficient", reason="计算结束时已错过建议开始时刻", option=None)
             trials.pop("advice", None)
         hold = trials.get("hold")
         if hold is not None and hold.valid:
             offsets = np.arange(0, HORIZON + 1, 5)
+            indices = hold.sample(offsets)
             leads["trend"] = dict(
                 offsets=offsets.tolist(),
-                outletC=hold.temp[offsets, :, -1].round(4).tolist(),
-                flow=hold.flow[offsets].round(4).tolist(),
-                powerMW=hold.total_mw[offsets].round(4).tolist(),
-                margin=hold.cold[offsets].round(4).tolist())
+                outletC=hold.temp[indices, :, -1].round(4).tolist(),
+                flow=hold.flow[indices].round(4).tolist(),
+                powerMW=hold.total_mw[indices].round(4).tolist(),
+                margin=hold.cold[indices].round(4).tolist())
         data = dict(schema=FORECAST_SCHEMA, id=f"{self.session}-F{seed.seq:08d}", session=self.session,
                     source="virtual", provenance="model-prediction", sourceSeq=seed.seq,
                     issuedAt=iso(seed.issued), publishedAt=iso(wall), **leads, **outcome,
+                    generation=seed.generation, inputs=self.seed_inputs,
+                    validUntil=iso(seed.issued + FORECAST_MAX_AGE),
                     initialPlan=seed.optics.ctrl.id, weather=seed.weather.settings["weather"],
                     previewOffsets=list(PREVIEWS) if any(t.valid for t in trials.values()) else [],
                     branches=[name for name, t in trials.items() if t.valid])
@@ -490,18 +588,20 @@ class Monitor:
             try:
                 self._gap(missing, seconds, wall)
                 self._file(wall, mono)
-                self._commands(seconds, wall)
                 if self.model is None and mono >= init_retry:
                     try:
                         self.initialize()
                     except (OSError, ValueError, KeyError):
                         init_retry = mono + 10
-                        self._virtual_health("invalid", "无法校验日计划与镜位，工程配置可查看依赖", wall, seconds)
+                        self._virtual_health("invalid", "缺少或无法校验日计划与镜位。请安装本地工程包，或用 --synthetic 启动合成示例", wall, seconds)
                         LOG.exception("Opening V4 reference failed")
                 if self.model is not None:
                     seconds = self._activate_day(seconds, wall, now_tick)
                     self._step(seconds, wall, mono)
                     self._publish_forecast(time.time(), time.monotonic())
+                # Validate commands against this tick, never the preceding
+                # (possibly healthy) frame. Failed sampling never accepts one.
+                self._commands(seconds, time.time())
                 if mono - pruned > 3600:
                     self.journal.prune(wall - RETAIN_SECONDS)
                     pruned = mono
@@ -522,7 +622,7 @@ class Monitor:
                 virtual=dict(session=self.session, seq=self.seq, state=self._virtual_quality()[0], paused=self.paused,
                              day=self.day_name, simSecond=self.physics_clock, selection=self.day_selection,
                              lastGap=self.last_gap),
-                file=dict(self.f_status), counters=dict(self.metrics), notice=NOTICE,
+                dataset="synthetic" if SAMPLE else "candidate", file=dict(self.f_status), counters=dict(self.metrics), notice=NOTICE,
                 sampleP95=(float(np.percentile(samples, 95)) if samples else None),
                 sampleMax=max(samples, default=None),
                 forecastP95=(float(np.percentile(forecasts, 95)) if forecasts else None),
@@ -562,8 +662,23 @@ class Monitor:
             published = self.forecast
             forecast_age = None if self.forecast_mono is None else time.monotonic() - self.forecast_mono
             value.update(quality=state, qualityReason=reason, age=age, lastGap=self.last_gap)
+            if (published and (state != "good" or current_state in ("risk", "standby", "invalid", "withdrawing")
+                    or forecast_age is None or forecast_age > FORECAST_MAX_AGE
+                    or published.get("session", self.session) != self.session
+                    or published.get("generation", self.generation) != self.generation
+                    or (published.get("inputs") and (not self.execution or
+                         published["inputs"] != self._inputs(self.execution.ctrl)))
+                    or (value.get("simSecond") is not None and published.get("issueSecond") is not None
+                        and value["simSecond"] - published["issueSecond"] + (age or 0) > FORECAST_MAX_AGE))):
+                self.invalidate(reason or "旧预测失效，等待新一轮有效采样")
+                published = forecast_age = None
             if state != "good":
+                value.update(metrics={}, salt=[], scene=None, plan=None, current=None)
                 assessment = dict(state="invalid", reason=reason, forecastId=None)
+            elif current_state == "risk":
+                assessment = dict(state="current-risk", reason="当前采样已越线，上一轮预测已撤销", forecastId=None)
+            elif current_state == "withdrawing":
+                assessment = dict(state="invalid", reason="计划外仍有在投，核对撤出状态与逐镜回执", forecastId=None)
             elif current_state == "standby":
                 assessment = dict(state="standby", reason="当前处于日计划外，保留采样，暂停 AFD 与调镜研判", forecastId=None)
             elif current_state == "invalid":
@@ -574,22 +689,21 @@ class Monitor:
                 else:
                     missing_reason = "等待本轮有效预测" if forecast_age is None else "最近预测已过期"
                 assessment = dict(state="invalid", reason=missing_reason, forecastId=None)
-            elif current_state == "risk" and published["state"] in ("hold", "watch", "plan", "act"):
-                assessment = dict(state="current-risk", reason="当前采样已触及复核线，上一轮结论已停止使用",
-                                  forecastId=None)
             else:
                 assessment = dict(**published, forecastId=published["id"], age=forecast_age)
                 option = published.get("option")
                 if option is not None and option["origin"] == "aps":
                     elapsed = max(0., value["simSecond"] - published["issueSecond"] + (age or 0.))
-                    time_left = published["issueSecond"] + option["startOffset"] - value["simSecond"]
+                    time_left = min(option["startOffset"] - 2.,
+                                    option.get("effectiveOffset", option["startOffset"] + TRAVEL) - LEAD) - elapsed
                     # A timely request needs two seconds for virtual receipt
                     # and start. The writer checks the time again on arrival.
                     assessment.update(virtualExecutable=(not self.paused and not plan.get("moving", False)
-                                                          and option["startOffset"] - elapsed >= 2.),
-                                      commandWindow=max(0., time_left - 2.))
-                    if time_left <= 0:
-                        assessment.update(state="expired", virtualExecutable=False,
+                                                          and time_left >= 0. and current_state == "tracking"),
+                                      latestRequest=published["issueSecond"] + elapsed + time_left,
+                                      commandWindow=max(0., time_left))
+                    if time_left < 0:
+                        assessment.update(state="expired", virtualExecutable=False, forecastId=None, option=None,
                                           reason="上一轮建议的起动时刻已过，等待新一轮虚拟预测")
             value["assessment"] = assessment
             return value
@@ -617,15 +731,18 @@ class Monitor:
             trial = trials[branch]
             solver = self.solver
         raw = solver.preview(trial, offset)
+        idx = trial.sample(offset)
         raw.update(id=f"{forecast_id}/{branch}/{offset}", kind="forecast", forecastId=forecast_id,
                    layout=solver.m.geometry()["id"], branch=branch, offset=offset,
-                   issuedAt=state["issuedAt"], simAt=solver.m.civil(trial.ts[offset]),
-                   forecast=dict(powerMW=float(trial.total_mw[offset]),
-                                 margin=float(trial.cold[offset]),
-                                 outletC=float(trial.temp[offset, :, -1].max()), flow=trial.flow[offset].tolist()))
+                   issuedAt=state["issuedAt"], simAt=solver.m.civil(trial.ts[idx]),
+                   forecast=dict(powerMW=float(trial.total_mw[idx]),
+                                 margin=float(trial.cold[idx]),
+                                 outletC=float(trial.temp[idx, :, -1].max()), flow=trial.flow[idx].tolist()))
         with self.lock:
-            if forecast_id in self.trials:
-                self.preview_cache[key] = raw
+            if (self.current("virtual")["assessment"].get("forecastId") != forecast_id
+                    or self.trials.get(forecast_id, {}).get(branch) is not trial):
+                raise ValueError("预测已撤销或切换会话")
+            self.preview_cache[key] = raw
         return raw
 
 

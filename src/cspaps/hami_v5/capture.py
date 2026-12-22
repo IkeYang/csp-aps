@@ -13,9 +13,11 @@ from pathlib import Path
 
 import numpy as np
 
+from .assets import manifest as asset_manifest
 from ..hami_v4.resources import ensure_capacity
 from ..hami_v4.spec import clean, read, write
 from . import NOTICE
+from .limits import grid_review
 from .replay import FIELDS, GEOMETRY, MAX_FRAMES, SCHEMA, file_hash, read_capture
 from .terrain import TERRAIN
 
@@ -38,17 +40,22 @@ class Capture:
                  simAt=frame["simAt"], simSecond=frame["simSecond"], scene=frame["scene"]["id"],
                  quality=frame["quality"], online=frame["metrics"]["mirrors"], plan=optics.ctrl.id,
                  mw=frame["metrics"]["powerMW"], fd=frame["current"]["peakFD"], left=frame["metrics"]["margin"],
+                 gridFD=float(optics.q[0].max()), gridMargin=frame["current"]["gridMargin"],
+                 witness=frame["current"].get("witness"), governing=frame["current"].get("governing"),
                  left_panel=frame["current"]["panel"], outlet=frame["metrics"]["outletC"], valid=valid,
                  weather=frame["weather"], temp=temp.tolist(), flow=flow.tolist(), factor=model.factor(temp, flow)[0].tolist())
         fields = dict(on=optics.ctrl.on, pose=optics.ctrl.pose, fd=optics.q[0].reshape(g["grid"]),
                       afd=afd.reshape(g["grid"]), trans=optics.transmission.astype("<f4"),
                       sun=optics.vector, dni=optics.dni, power=optics.photons.power.astype("<f4"),
                       sigma=optics.photons.sigma.astype("<f4"))
+        visibility = getattr(optics.photons, "visibility", None)
+        if visibility is not None:
+            fields.update(visibility=visibility.combined.astype("<f4"), towerShadow=visibility.tower.astype("<f4"))
         # The writer replaces model arrays each step. Keep references to those
         # immutable observations and avoid compression on the sampling thread.
         with self.lock:
             self.recent.append((r, fields, g, (optics.clouds, optics.fraction),
-                                {"id": model.sc.id, "code": model.sc.code}))
+                                {"id": model.sc.id, "code": model.sc.code}, model.sc))
 
     def window(self, session):
         with self.lock:
@@ -65,6 +72,29 @@ class Capture:
             return {key: r[key] for key in ("seq", "simAt", "simSecond", "sampledAt")}
         return dict(session=session, first=brief(head), last=brief(tail),
                     length=tail["seq"]-head["seq"]+1, maxSeconds=MAX_FRAMES-1)
+
+    def observation(self, session, second, layout):
+        """Return an exact retained observation. No nearest-sample substitution."""
+        from .ground import distribution
+        from ..hami_v4.exchange import encoded, decoded
+        with self.lock:
+            item = next((v for v in reversed(self.recent)
+                         if v[0]["session"] == session and v[0]["simSecond"] == second), None)
+        if item is None:
+            raise ValueError("该时刻没有完整采样或已超出本会话保留窗口，不能以当前帧替代")
+        r, f, g, (clouds, phase), _, sc = item
+        if g["id"] != layout["id"]:
+            raise ValueError("事件布局已更换，不能套用当前坐标")
+        sector = decoded(g["sectors"],"u1")
+        return dict(id=r["scene"], layout=g["id"], kind="recording", session=session, seq=r["seq"],
+                    sampledAt=r["sampledAt"], simAt=r["simAt"], at=second, plan=r["plan"], grid=g["grid"],
+                    on=encoded(f["on"],"u1"), sun=f["sun"].tolist(), phase=phase, clouds=clouds,
+                    **{k:encoded(f[k],"<f4") for k in ("fd","afd","pose","power","sigma","trans",
+                                                       "visibility","towerShadow") if k in f},
+                    ground=distribution(f["dni"],f["trans"],clouds,phase,sector,f["on"]),
+                    review=grid_review(f["fd"],f["afd"],sc,g["grid"],r["valid"]),
+                    hot=int(f["fd"].argmax()), low=int((sc.check*f["afd"]-f["fd"]).argmin()) if r["valid"] else None,
+                    limitValid=r["valid"], witness=r["witness"], archived=r)
 
     def folder(self, identifier):
         if not isinstance(identifier, str) or not CAPTURE_ID.fullmatch(identifier):
@@ -92,7 +122,9 @@ class Capture:
         s = self.scene(identifier)
         d = s.data
         g = {k: d[k] for k in GEOMETRY if k != "id"}
-        g.update(id=d["layoutId"], layoutId=d["layoutId"], sectorNames=d["panels"])
+        g.update(id=d["layoutId"], layoutId=d["layoutId"], sectorNames=d["panels"], assets=d.get("assets", asset_manifest()),
+                 locationSha=d.get("locationSha"),
+                 dataset=d.get("dataset","legacy"), optics=d.get("optics","legacy"))
         if d["terrainSha"]:
             g["farTerrain"] = dict(read(self.folder(identifier) / "terrain.json"), sha=d["terrainSha"])
         return dict(**read(self.folder(identifier) / "manifest.json"),
@@ -114,7 +146,7 @@ class Capture:
                 rows = [v for v in self.recent if v[0]["session"] == session and end-length <= v[0]["seq"] <= end]
             if (len(rows) != length+1
                 or any(b[0]["simSecond"] - a[0]["simSecond"] != 1. or b[0]["seq"] != a[0]["seq"]+1
-                       or b[2]["id"] != a[2]["id"] for a, b in zip(rows, rows[1:]))):
+                       or b[2]["id"] != a[2]["id"] or a[4] != b[4] for a, b in zip(rows, rows[1:]))):
                 raise ValueError("所选片段已过保留窗口、跨日计划或含有断流，请改选连续采样区间")
             ensure_capacity(self.root, .2)
             identifier = "V5C-" + uuid.uuid4().hex[:16]
@@ -134,8 +166,15 @@ class Capture:
         geometry, scenario = rows[0][2], rows[0][4]
         records = [dict(row, action=i, t=i, phase=i) for i, (row, *_) in enumerate(rows)]
         optics = {k: np.asarray([f[k] for _, f, *_ in rows]) for k in FIELDS}
+        for name in ("visibility","towerShadow"):
+            if all(name in f for _, f, *_ in rows):
+                optics[name] = np.asarray([f[name] for _, f, *_ in rows])
+        # Only the background seal writer serialises the per-cell verdict flags.
+        for rec, (_, fields, _, _, _, sc) in zip(records, rows):
+            review = grid_review(fields["fd"], fields["afd"], sc, geometry["grid"], rec["valid"])
+            rec["review"] = {k:v for k,v in review.items() if k not in ("fd64","afd64")}
         np.savez(scratch / "frames.npz", **optics)
-        weights = [[pair, frac] for _, _, _, (pair, frac), _ in rows]
+        weights = [[pair, frac] for _, _, _, (pair, frac), *_ in rows]
         # Shot guidance uses approximate volume centres. Surface shading and
         # direct transmittance re-use the actual two footprints and their weight.
         clouds = [[(1-u)*np.asarray(a)+u*np.asarray(b) for a,b in zip(*pair)] for pair,u in weights]
@@ -151,9 +190,10 @@ class Capture:
         title = "虚拟实时 · " + first["simAt"][11:19] + " 至 " + last["simAt"][11:19]
         duration = len(rows)-1
         data = dict({k: geometry[k] for k in GEOMETRY if k != "id"}, id=identifier,
-                    version=SCHEMA, source="virtual", origin="虚拟实时封存", notice=NOTICE,
+                    version=SCHEMA, dataset=geometry.get("dataset","legacy"), optics=geometry.get("optics","legacy"), source="virtual", origin="虚拟实时封存", notice=NOTICE,
                     cfg=dict(time=first["simAt"], dni=float(optics["dni"][0])), scenario=scenario,
-                    layoutId=geometry["id"], terrainSha=dem, session=first["session"],
+                    layoutId=geometry["id"], assets=asset_manifest(), locationSha=geometry.get("locationSha"),
+                    terrainSha=dem, session=first["session"],
                     firstSeq=first["seq"], start=0, end=duration, events=events, fields=fields,
                     clouds=clouds, weatherStates=weights, edge=.32,
                     controls={str(i): {"count": r["online"], "plan": r["plan"]} for i, r in enumerate(records)},

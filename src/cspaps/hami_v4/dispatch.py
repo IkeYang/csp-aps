@@ -169,13 +169,7 @@ def schedule(bank, mode, initial, obs):
             feasible = [r for r in attempt if r[2].summary["passed"]]
             if feasible:
 
-                def score(row):
-                    a = bank.actions[row[1]]
-                    b = bank.actions[current]
-                    changed = (a.on != b.on) | (a.on & b.on & (a.pose != b.pose).any(axis=1))
-                    return (row[2].summary["energy"], -int(changed.sum()))
-
-                when, ai, proposal, name = max(feasible, key=score)
+                when, ai, proposal, name = max(feasible, key=lambda row: row[2].summary["energy"])
                 level = "act"
                 selected = dict(
                     when=when,
@@ -297,7 +291,7 @@ def schedule(bank, mode, initial, obs):
     return queue, logs, comparisons
 
 
-def analyze(bank, notify=lambda msg: None):
+def analyze(bank, notify=lambda msg: None, *, frozen=None):
     cfg = bank.cfg
     end = cfg["tail"]
     initial = bank.plan.temp if cfg["initial"] == "steady" else np.asarray(cfg["initial_outlets"], float)
@@ -305,9 +299,21 @@ def analyze(bank, notify=lambda msg: None):
     # First compilation of the numerical kernels must not count as a missed decision.
     simulate(bank, obs, 0, 2, 0, initial, [])
     records = {}
-    for mode, title in (("hold", "沿用原方案"), ("conservative", "模拟保守运行"), ("aps", "预测调度")):
+    modes = [("hold", "沿用原方案"), ("conservative", "模拟保守运行"), ("aps", "预测调度")]
+    if frozen is not None:
+        modes.append(("fixed", "固定动作对照"))
+    for mode, title in modes:
         notify("核对" + title + " · 16 屏 / 双盐路")
-        commands, decision, trials = schedule(bank, mode, initial, obs)
+        if mode == "fixed":
+            commands, decision, trials = [dict(c) for c in frozen], [], []
+            prev, last = 0, -1.
+            for cmd in commands:
+                if (cmd["before"] != prev or not 0 <= cmd["action"] < len(bank.actions)
+                        or not last < cmd["effective"] <= end):
+                    raise ValueError("固定动作不能与本次镜单或时钟对应")
+                prev, last = cmd["action"], cmd["effective"]
+        else:
+            commands, decision, trials = schedule(bank, mode, initial, obs)
         sim = simulate(bank, obs, 0, end, 0, initial, [(j["effective"], j["action"]) for j in commands])
         actual = [j for j in commands if j["effective"] <= end]
         pending = len(actual) != len(commands)

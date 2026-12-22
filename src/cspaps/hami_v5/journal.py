@@ -183,3 +183,45 @@ def summarize(events):
                 kind=request.get("kind"), panel=request.get("panel"), origin=request.get("origin"),
                 forecast=(request.get("detail") or {}).get("forecast"),
                 state=state, complete=complete, counts=counts, mirrors=mirrors, events=events)
+
+
+
+def export_commands(batches, *, mirror=None, stage=None, kind=None):
+    """CSV is an evidence report only, no device protocol or inferred ACKs."""
+    import csv
+    import io
+    stream=io.StringIO()
+    writer=csv.writer(stream)
+    writer.writerow(("schema","session","request","day","input","scenario","mirror_id","source_plan",
+                     "requested_plan","action","azimuth_deg","z_m","requested_s","start_s","scheduled_s",
+                     "observed_position_s","acked","position","optical_review","sustained_salt","batch_complete","kks","missing","rejected","unobserved","effect_failed","observation_stopped"))
+    for batch in batches:
+        if batch["source"]!="virtual":
+            raise ValueError("只读汇总缺逐镜指令与姿态，不能导出动作清单")
+        if kind and kind!=batch["kind"]:
+            continue
+        request=next((x for x in batch["events"] if x["stage"]=="request"),None)
+        if not request:
+            continue
+        detail=request.get("detail") or {}
+        stamp=detail.get("version") or {}
+        ids=stamp.get("mirrorIds")
+        if not ids or len(ids)!=len(detail.get("changes",())):
+            raise ValueError("历史批次未记录逐镜身份，不可根据当前镜表补写")
+        states={k:set(v) for k,v in batch["mirrors"].items()}
+        arrivals={i:e["simSecond"] for e in batch["events"] if e["stage"]=="position" for i in e["mirrors"]}
+        labels=stamp.get("kks") or [""]*len(ids)
+        if len(labels)!=len(ids):
+            raise ValueError("批次证据身份数量不符")
+        for code,mid,(i,on,_,_,target,az,z) in zip(labels,ids,detail["changes"]):
+            if (mirror and mirror not in (str(mid),code)) or (stage and i not in states.get(stage,())):
+                continue
+            operation=("改瞄" if on else "投光") if target else "撤镜"
+            writer.writerow((stamp["schema"],batch["session"],batch["id"],stamp["day"],stamp["inputId"],
+                             stamp["scenario"],mid,request["previousPlan"],request["targetPlan"],operation,
+                             az if target else None,z if target else None,stamp["requested"],stamp["start"],
+                             stamp["scheduled"],arrivals.get(i),*(i in states.get(k,()) for k in
+                             ("ack","position","effect_verified","salt_recovered")),batch["complete"],code,
+                             *(i in states.get(k,()) for k in ("missing","rejected","unobserved","effect_failed",
+                                                                  "observation_stopped"))))
+    return stream.getvalue().encode("utf-8-sig")

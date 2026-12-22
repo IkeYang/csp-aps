@@ -3,19 +3,25 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import os
 from pathlib import Path
 from threading import Lock
 
 import numpy as np
 
+from .assets import manifest as asset_manifest, location_digest
+from ..hami import SALT_INLET_C, SALT_OUTLET_DESIGN_C
+from .dense import archived_dense
 from ..hami_v4.exchange import decoded, encoded, load_scene
 from ..hami_v4.spec import OUT as V4_OUT, ROOT, normalize, read
 from ..hami_v4.movie import films as v4_films
 from . import NOTICE, afd, examples
+from .limits import grid_review
 from .ground import distribution, thumbnail
 from .terrain import terrain_view
 
-LESSONS = ROOT / "cases/hami_v5/lessons.json"
+SAMPLE = os.getenv("HAMI_V5_SYNTHETIC")
+LESSONS = Path(SAMPLE)/"lessons.json" if SAMPLE else ROOT / "cases/hami_v5/lessons.json"
 DETAILS = ROOT / "results/hami_v4/delivery/report.md"
 BRANCHES = {"aps": "动态 APS", "hold": "保持原镜单", "conservative": "模拟保守撤镜", "fixed": "固定动作对照"}
 NEXT = [
@@ -33,7 +39,7 @@ ARCHIVE_GEOMETRY_KEYS = ("xyz", "ids", "kks", "sectors", "available", "terrain",
 
 @lru_cache(maxsize=1)
 def lessons():
-    courses = read(LESSONS)
+    courses = read(LESSONS) if LESSONS.is_file() else []
     return {d["id"]: d for d in courses}
 
 
@@ -41,7 +47,7 @@ def index(jobs=()):
     trials = [dict(id=x["id"], run=x["id"], title=x["title"], parent=x["parent"],
                    updated=x["updated"], passed=x.get("passed"), modifier=x["modifier"])
               for x in jobs if x["state"] == "complete" and afd.TRIAL.fullmatch(x["id"])]
-    return dict(cases=list(lessons().values()), trials=trials, examples=examples.catalog(),
+    return dict(dataset="synthetic" if SAMPLE else "candidate", cases=list(lessons().values()), trials=trials, examples=examples.catalog(),
                 planned=[dict(number=i, title=a, question=b, verified=False) for i, (a, b) in enumerate(NEXT, 10)],
                 notice=NOTICE)
 
@@ -79,7 +85,9 @@ def find_run(run):
 def schema_for(model):
     data = model.data
     geom = {key: data[key] for key in ARCHIVE_GEOMETRY_KEYS}
-    return dict(**geom, id=model.signature, layoutId=model.signature, mirrorCount=len(data["kks"]), farTerrain=terrain_view(),
+    return dict(**geom, assets=asset_manifest(), locationSha=location_digest(data["ids"],model.xyz),
+                dataset="synthetic" if SAMPLE else "candidate",
+                optics=data["cfg"].get("optics","legacy"), id=model.signature, layoutId=model.signature, mirrorCount=len(data["kks"]), farTerrain=terrain_view(),
                 sectorNames=data["panels"], simulationDate=data["cfg"]["time"][:10])
 
 
@@ -100,12 +108,15 @@ def info(case_id, trials=None):
     source = "独立试算 · 模拟限值" if trial else "V4 封存仿真"
     if b["id"] == examples.EARLY:
         source = "V4 六秒早散试验 · V5 同镜单复算"
+    if SAMPLE:
+        source = "合成示例 · 无现场数据"
+        lesson = course if not trial else lesson
     if example:
         source = "常见工况 · 封存仿真"
         lesson = dict(afd.lesson(archive, "B"), title=course["title"], source=source, type="常见工况",
                       question=course["weatherNote"] if case_id in examples.WEATHER else course["note"])
     return dict(case=case_id, run=b["id"], sha=archive.signature, start=b["start"], end=b["end"],
-                source=source, intent="case", geometry=schema_for(archive), lesson=lesson,
+                source=source, intent="case", inletC=SALT_INLET_C, outletC=SALT_OUTLET_DESIGN_C, geometry=schema_for(archive), lesson=lesson,
                 groundStrip=_weather_strip(archive), groundHistory=_sector_history(archive),
                 afd=afd.settings(b["cfg"]), operation={k: b["cfg"][k] for k in
                     ("weather", "pump", "dni", "flow", "mode", "inventory", "delay", "early", "dt", "guard_inventory")},
@@ -225,7 +236,7 @@ def _reference():
     return read(LESSONS.with_name("reference.json"))
 
 
-def _point_check(model, case_id, sec, side, row, r, power, sigma):
+def _point_check(model, case_id, sec, side, row, r, power, sigma, anchor_second=None):
     """Resum the actual mirror footprints at a common dense cell across policies.
 
     Use the reference branch's limiting cell at the selected time, never the
@@ -236,12 +247,14 @@ def _point_check(model, case_id, sec, side, row, r, power, sigma):
         return None
     d = model.data
     base = "aps" if case_id == "M" else "hold"
-    anchor = model.frame(base, sec, side)["record"]
+    if anchor_second is not None and (not np.isfinite(anchor_second) or not d["start"] <= anchor_second <= d["end"]):
+        raise ValueError("参考时刻超出此案例范围")
+    anchor = model.frame(base, sec if anchor_second is None else anchor_second, side)["record"]
     point = anchor.get("tight")
-    if not point or not anchor["valid"] or anchor["t"] != row["t"]:
+    if not point or not anchor["valid"] or (anchor_second is None and anchor["t"] != row["t"]):
         return None
-    ref = _reference()
-    if (case_id in ("A", "B", "G") and row["t"] == ref["t"]
+    ref = _reference() if not SAMPLE and LESSONS.with_name("reference.json").is_file() else {}
+    if (ref and case_id in ("A", "B", "G") and anchor["t"] == ref["t"]
             and d["receiver"] == ref["receiver"] and d["panels"] == ref["panels"]):
         point = ref["position"]
         base = "B-hold"
@@ -259,16 +272,17 @@ def _point_check(model, case_id, sec, side, row, r, power, sigma):
     inv = .5 / (sigma * sigma)
     values = np.exp(-distance2 * inv) * inv * r["mask"] * power * r["tau"] * incidence / (1000*np.pi)
     fd = float(values.sum())
-    height = (point["z_m"] - d["receiver"]["bottom"]) / d["receiver"]["height"]
+    height = np.clip((point["z_m"] - d["receiver"]["bottom"]) / d["receiver"]["height"],0.,1.)
     _, scenario = normalize(d["cfg"])
     afd = float(scenario.shape(np.array([panel]), np.array([height]))[0] * row["factor"][panel])
     check = afd * d["check"]
-    ids = np.argsort(-values)[:12]
+    ids = np.argsort(-values, kind="stable")[:12]
     return dict(reference=base, at=anchor["t"], position=point, fd=fd, afd=afd, check=check,
-                margin=check-fd, contributors=[dict(i=int(i), q=float(values[i])) for i in ids if values[i] > 1.e-12])
+                margin=check-fd, residual=float(values[~np.isin(np.arange(len(values)),ids)].sum()),
+                contributors=[dict(i=int(i), q=float(values[i])) for i in ids if values[i] > 0.])
 
 
-def frame(case_id, branch, sec, side="after", trials=None):
+def frame(case_id, branch, sec, side="after", trials=None, *, anchor_second=None):
     archive = scene(case_id, trials)
     d = archive.data
     r = archive.frame(branch, sec, side)
@@ -296,12 +310,17 @@ def frame(case_id, branch, sec, side="after", trials=None):
     observed = dict(case=case_id, branch=branch, kind="case", layout=archive.signature, run=d["id"],
                     requestSecond=sec, at=row["t"], phase=u, side=side,
                     decision=_decision(d["branches"][branch], row["t"]),
-                    point=_point_check(archive, case_id, sec, side, row, r, power, sigma),
+                    point=_point_check(archive, case_id, sec, side, row, r, power, sigma, anchor_second),
+                    dense=archived_dense(archive, branch, row) if case_id == "B" and not SAMPLE else None,
                     limiting=row.get("tight"), panelState=afd.panel_states(row, d["paths"]),
-                    archived=dict(c={k: row.get(k) for k in ("t", "action", "flow", "temp", "power", "mw", "fd", "ratio",
+                    archived=dict(c={k: row.get(k) for k in ("t", "action", "flow", "demand", "delayed", "temp", "power", "mw", "fd", "ratio",
                                                              "peak", "outlet", "online", "valid", "plan",
                                                              "left", "left_panel", "check")} ))
-    return dict(**observed, id=f"{d['id']}/{branch}/{row['t']}/{side}", grid=d["grid"], plan=control["plan"],
+    _, scenario = normalize(d["cfg"])
+    review = grid_review(r["fd"],r["L"],scenario,d["grid"],low is not None and row["valid"])
+    return dict(**observed, review=review, id=f"{d['id']}/{branch}/{row['t']}/{side}", grid=d["grid"], plan=control["plan"],
+                visibility=encoded(decoded(control["visibility"]),"<f4") if control.get("visibility") else None,
+                towerShadow=encoded(decoded(control["towerShadow"]),"<f4") if control.get("towerShadow") else None,
                 on=encoded(r["mask"], "u1"), pose=encoded(r["pose"], "<f4"), fd=encoded(r["fd"], "<f4"),
                 afd=encoded(r["L"], "<f4"), power=encoded(power, "<f4"), sigma=encoded(sigma, "<f4"),
                 trans=encoded(r["tau"], "<f4"), sun=d["sun"], clouds=d["clouds"][j:j + 2],
@@ -324,6 +343,8 @@ def timeline(case_id, branch, cell=None, trials=None, panel=None):
     if panel is not None:
         p = archive.data["panels"].index(panel)
         width = archive.data["grid"][1] // 16
+        route, sequence = next((k, v) for k,v in archive.data["paths"].items() if panel in v)
+        side, station = ("A", "B").index(route), sequence.index(panel)
         columns = slice(p*width, (p+1)*width)
     rows = []
     controls = archive.data["controls"]
@@ -349,6 +370,8 @@ def timeline(case_id, branch, cell=None, trials=None, panel=None):
             lower, upper = fields[k, :, columns], fields[k+1, :, columns]
             q = lower + phase * (upper - lower)
             sample["panelFD"] = float(q.max())
+            sample["panelOutlet"] = float(temp[side][station]) if frame["valid"] else None
+            sample["trainOutlet"] = float(temp[side][-1]) if frame["valid"] else None
             sample["panelMargin"] = float((archive.shape[:, columns] * frame["factor"][p]
                                             * archive.data["check"] - q).min()) if frame["valid"] else None
         if cell is not None:

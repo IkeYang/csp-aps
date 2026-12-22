@@ -50,7 +50,12 @@ def ensure_capacity(root, gib=1.0):
     if available is not None:
         if available < reserve_gib(total) + gib:
             raise MemoryError("可用内存低于预留值，任务暂停，未分配大数组")
-    if shutil.disk_usage(root).free < gib * 2**30:
+    # Preflight a fresh output directory before the first archive exists.
+    # Inspect its containing filesystem without creating or moving user data.
+    target = Path(root).resolve()
+    while not target.exists() and target != target.parent:
+        target = target.parent
+    if shutil.disk_usage(target).free < gib * 2**30:
         raise OSError("输出目录空间不足")
 
 

@@ -15,10 +15,11 @@ from threading import Lock
 
 import numpy as np
 
-from ..hami import PANEL_NAMES, PATH_INDEX, SALT_OUTLET_DESIGN_C
+from ..hami import SALT_OUTLET_DESIGN_C
 from ..hami_v3.common import location
 from ..hami_v4.field import candidates
-from ..hami_v4.physics import advance, pump_ramp
+from .events import (LEAD, TRAVEL, trajectory, event_times, interpolate, right_indices,
+                     thermal_path, weights)
 from ..hami_v4.plans import Plan
 from ..hami_v4.spec import HORIZON, PERIOD
 from .gpu_optics import GPU_MARGIN_KW, Projector
@@ -59,17 +60,10 @@ class Intervention:
     off: int
     aim: int
 
+    left: bool = False
+
     def at(self, t, ctrl0):
-        if t < self.start:
-            return ctrl0
-        if t >= self.end:
-            return self.control
-        if not self.aim:
-            return ctrl0
-        alpha = (t - self.start) / (self.end - self.start)
-        delta = self.control.pose - ctrl0.pose
-        pose = ctrl0.pose + alpha * delta
-        return Control.new(pose, ctrl0.on, ctrl0.slot)
+        return trajectory(ctrl0, self.control, self.start, self.end, t, before=self.left)
 
 
 @dataclass
@@ -88,22 +82,34 @@ class Trial:
     summary: dict
 
 
+    def sample(self, offset):
+        return right_indices(self.ts, self.ts[0] + np.asarray(offset))
+
+
 def critical_rows(model, qs, factors, ts, knots, levels):
-    """Audit each sample and each retained surface cell using its own AFD."""
+    """Audit all paired rows. Track same-cell roots, not roots between minima
+    of different cells. Over-threshold portions within a linear segment form
+    a prefix and/or a suffix. Take their union, including both salt outlets.
+    """
     margins = np.full(len(ts), np.inf)
     raw = np.full(len(ts), np.inf)
     spots = [(0, 0, 0.0, 0.0)] * len(ts)
     peaks = np.zeros(len(ts))
-    capacities = np.zeros(len(ts))
-    for j, sec in enumerate(ts):
-        hi = min(len(knots) - 1, int(np.searchsorted(knots, sec, side="right")))
-        lo = hi - 1
-        w = np.clip((sec - knots[lo]) / (knots[hi] - knots[lo]), 0.0, 1.0)
-        for k, level in enumerate(levels):
-            g = model.s.grids[level]
-            base = qs[lo].q[k]
-            q = base + w * (qs[hi].q[k] - base)
-            d = model.shapes[level] * factors[j, g.panel]
+    capacities = np.full(len(ts), -np.inf)
+    lo, hi, w = weights(knots, ts)
+    previous = {}
+    spans = Crossings(ts)
+    extended = (*levels,-1) if getattr(qs[0],"audit",None) is not None else levels
+    for j in range(len(ts)):
+        for k, level in enumerate(extended):
+            if level == -1:
+                g, shape = model.witness, model.witness_shape
+                base, end = qs[lo[j]].audit, qs[hi[j]].audit
+            else:
+                g, shape = model.s.grids[level], model.shapes[level]
+                base, end = qs[lo[j]].q[k], qs[hi[j]].q[k]
+            q = base if w[j] == 0 else base + w[j] * (end - base)
+            d = shape * factors[j, g.panel]
             m = model.sc.check * d - q
             ix = int(m.argmin())
             if m[ix] < margins[j]:
@@ -111,8 +117,56 @@ def critical_rows(model, qs, factors, ts, knots, levels):
                 spots[j] = (level, ix, float(q[ix]), float(d[ix]))
             raw[j] = min(raw[j], float((d - q).min()))
             peaks[j] = max(peaks[j], float(q.max()))
-            capacities[j] = max(capacities[j], float(np.divide(q, d, out=np.zeros_like(q), where=d > 0).max()))
-    return margins, raw, spots, peaks, capacities
+            if np.all(d > 0):
+                capacities[j] = max(capacities[j], float((q / d).max()))
+            elif (d > 0).any():
+                capacities[j] = max(capacities[j], float((q[d > 0] / d[d > 0]).max()))
+            if not np.isfinite(m[ix]) or np.any(d < 0) or not np.isfinite(q).all():
+                raise ValueError("通量或限值包含无效单元")
+            if margins[j] < 0 or (j and margins[j-1] < 0):
+                spans.include(j, previous.get(k), m, "afd", g)
+            previous[k] = m
+    return margins, raw, spots, peaks, capacities, spans
+
+
+class Crossings:
+    """Exact sign intervals for the piecewise-linear audit surrogate."""
+
+    def __init__(self, ts):
+        self.ts = ts
+        self.prefix = np.zeros(len(ts))
+        self.suffix = np.ones(len(ts))
+        self.first = None
+
+    def include(self, j, a, b, kind, grid=None):
+        now = self.ts[j]
+        dt = now - self.ts[j-1] if j else 0.
+        index = int(b.argmin())
+        if dt and a is not None:
+            if self.prefix[j] < 1 and a.min() < 0:
+                i = a < 0
+                self.prefix[j] = (1. if np.any(b[i] <= 0) else
+                                  max(self.prefix[j], float(np.max(a[i] / (a[i] - b[i])))))
+            i = np.flatnonzero(b < 0)
+            if not len(i):
+                return
+            start = np.zeros(len(i))
+            added = a[i] > 0
+            u = i[added]
+            start[added] = a[u] / (a[u] - b[u])
+            first = int(start.argmin())
+            self.suffix[j] = min(self.suffix[j], start[first])
+            index = int(i[first])
+            now -= dt * (1 - start[first])
+        elif b[index] >= 0:
+            return
+        if self.first is None or now < self.first[0]:
+            name = location(grid, index)["panel"] if grid is not None else ("W8", "E8")[index]
+            self.first = (float(now), kind, name)
+
+    @property
+    def duration(self):
+        return float(np.dot(np.diff(self.ts), np.minimum(1., 1 + self.prefix[1:] - self.suffix[1:])))
 
 
 class Forecast:
@@ -128,7 +182,7 @@ class Forecast:
     def _at(self, sec, seed, action, levels, exact=False):
         ctrl0, w = seed.optics.ctrl, seed.weather
         phase = w.phase_at(sec, seed.seconds)
-        cache_key = (sec % 86400, w.version if phase is not None else None, phase, ctrl0.id, levels, exact)
+        cache_key = (self.m.s.signature, self.m.review, sec % 86400, w.version if phase is not None else None, phase, ctrl0.id, levels, exact)
         with self.cache_lock:
             origin = self.cache.get(cache_key)
             if origin is not None:
@@ -155,80 +209,115 @@ class Forecast:
             delta = max(0.0, phase0 - (t0 - w.since))
             times.update(t for i in w.sky.knots if t0 < (t := w.since + float(i) - delta) < t1
                          and i <= w.sky.end + 10)
+        if hasattr(self.m, "switches"):
+            day = math.floor(t0 / 86400) * 86400
+            times.update(day + at for at in (*self.m.switches, self.m.cutoff) if t0 < day + at < t1)
+        jumps = ()
         if action is not None:
-            # Two samples at the discrete on/off endpoint, plus every second
-            # of continuous virtual reaim. Do not smear a stop over 30 s.
-            times.update(float(t) for t in (*range(math.floor(action.start), math.ceil(action.end) + 1),
-                                            action.start, action.end - 0.00001, action.end)
-                         if t0 < t < t1)
-        return np.array(sorted(times))
+            if action.end < action.start:
+                raise ValueError("动作到位早于开始")
+            times.update(t for t in (action.start, action.end) if t0 <= t <= t1)
+            if action.aim:
+                times.update(t for t in np.arange(action.start, action.end, .5) if t0 < t < t1)
+            jumps = (action.end,)
+        return event_times(t0, t1, times, jumps, step=HORIZON)
+
+    def _sample(self, seed, action, levels, exact):
+        knots = self._knots(seed, action)
+        def observe(i):
+            left = i + 1 < len(knots) and knots[i] == knots[i + 1]
+            return self._at(float(knots[i]), seed, replace(action, left=True) if left else action, levels, exact)
+        data = list(self.pool.map(observe, range(len(knots))))
+        # Smooth slews can create a peak between endpoints. Refine until the
+        # sampled midpoint departs by <= 0.1 kW/m² in every retained grid,
+        # or explicitly withhold the result. This is not a continuous proof.
+        error = 0.
+        if action and action.aim:
+            pending = [(a, b, u, v) for a, b, u, v in zip(knots, knots[1:], data, data[1:])
+                       if action.start <= a < b <= action.end]
+            extra = []
+            for depth in range(6):
+                if not pending:
+                    break
+                mids = list(self.pool.map(lambda p: self._at(float((p[0]+p[1])/2), seed, action, levels, exact),
+                                          pending))
+                todo = []
+                for (a, b, u, v), mid in zip(pending, mids):
+                    t = (a+b)/2
+                    extra.append((t, mid))
+                    missed = max(float(np.max(abs(q-(x+y)*.5))) for x, y, q in zip(u.q, v.q, mid.q))
+                    if getattr(mid,"audit",None) is not None:
+                        missed = max(missed,float(np.max(abs(mid.audit-(u.audit+v.audit)*.5))))
+                    if missed > .1:
+                        todo.extend(((a, t, u, mid), (t, b, mid, v)))
+                    else:
+                        error = max(error, missed)
+                pending = todo
+            if pending:
+                return knots, data, None
+            ordered = sorted([*zip(knots, data), *extra], key=lambda x: x[0])
+            knots = np.array([x[0] for x in ordered])
+            data = [x[1] for x in ordered]
+        return knots, data, error
 
     def trial(self, seed: Seed, action=None, levels=LEVELS, *, exact=False):
         base = self.m
-        knots = self._knots(seed, action)
-        data = list(self.pool.map(lambda s: self._at(float(s), seed, action, levels, exact), knots))
-        ts = seed.seconds + np.arange(HORIZON + 1, dtype=float)
-        heat_knots = np.stack([v.heat_mw for v in data])
-        h = np.column_stack([np.interp(ts, knots, heat_knots[:, p]) for p in range(16)])
-        # Both branches inherit pre-issue commands. Beyond that instant each
-        # gets its own available absorbed heat and delayed pump target.
-        demand = np.stack([base.setpoint(o, seed.weather) for o in data])
-        past = np.asarray(seed.clock)
-        target = np.asarray(seed.setpoints)
-        delayed_at = ts - seed.weather.settings["pump_delay"]
-        middle = np.column_stack([np.interp(delayed_at, knots, demand[:, p]) for p in range(2)])
-        early = delayed_at < ts[0]
-        for p in range(2):
-            middle[early, p] = np.interp(delayed_at[early], past, target[:, p])
-        flow, flow_mid = pump_ramp(seed.flow, middle, 1., seed.weather.settings["up"],
-                                   seed.weather.settings["down"])
-        temp = advance(ts, seed.temp, flow_mid, h, base.inventory, PATH_INDEX)
+        knots, data, residual = self._sample(seed, action, levels, exact)
+        ts = event_times(seed.seconds, seed.seconds + HORIZON, knots, (action.end,) if action else ())
+        h = interpolate(knots, np.stack([v.heat_mw for v in data]), ts)
+        demand = interpolate(knots, np.stack([base.setpoint(o, seed.weather) for o in data]), ts)
+        ts, h, flow, temp = thermal_path(ts, h, demand, seed.clock, seed.setpoints, seed.weather.settings,
+                                         seed.flow, seed.temp, base.inventory)
+        total = h.sum(axis=1)
         factors, valid = base.factor(temp, flow)
         label = action.label if action else "保持原镜位"
         summary = dict(label=label, feasible=False, sampled=len(ts), opticalKnots=len(knots),
                        mesh=[list(base.s.grids[i].shape) for i in levels], span=HORIZON,
-                       profile="按秒推进热工，光学在计算节点间插值")
-        if not valid.all():
-            summary.update(state="invalid", reason=FLOW_DOMAIN)
-            return Trial(label, action, ts, knots, data, temp, flow, np.empty(0), [], h.sum(axis=1),
-                         False, summary)
-        margins, raw, details, peaks, ratios = critical_rows(base, data, factors, ts, knots, levels)
+                       profile="事件左右态独立复核，连续段线性插值，改瞄为假设轨迹",
+                       slewResidual=residual, resolutionSeconds=float(np.diff(ts).max()),
+                       absorbedMWh=float(np.dot(total[:-1] + total[1:], np.diff(ts)) / 7200))
+        if not valid.all() or residual is None or not np.isfinite(factors).all():
+            summary.update(state="invalid", reason="时域复核不足" if residual is None else FLOW_DOMAIN)
+            return Trial(label, action, ts, knots, data, temp, flow, np.empty(0), [], total, False, summary)
+        margins, raw, details, peaks, ratios, spans = critical_rows(base, data, factors, ts, knots, levels)
         out = temp[:, :, -1]
         outlet_gap = SALT_OUTLET_DESIGN_C - out.max(axis=1)
-        violated = (margins < -1e-8) | (outlet_gap < -1e-8)
-        first = int(np.argmax(violated)) if violated.any() else HORIZON
-        # Recheck potential first crossings and the limiting gap on CPU.
-        # Numerical noise near any later point cannot change the first crossing
-        # once the earlier sign is independently established.
+        violated = (margins < 0) | (outlet_gap < 0)
+        # Near an active limit recompute with full double precision beams.
         if self.projector.enabled and not exact and levels == LEVELS:
-            near = ((np.abs(margins) <= 2 * GPU_MARGIN_KW) | (np.abs(outlet_gap) <= .004))
-            if bool(near[:first + 1].any()) or abs(float(margins.min())) <= 2 * GPU_MARGIN_KW:
+            if (np.any(abs(margins) <= 2 * GPU_MARGIN_KW) or np.any(abs(outlet_gap) <= .004)):
                 return self.trial(seed, action, levels, exact=True)
         j = int(margins.argmin())
         summary["footprints"] = "CPU float64" if exact or not self.projector.enabled else "CUDA validated"
         lev, cell, fd, afd = details[j]
-        loc = location(base.s.grids[lev], cell)
+        loc = location(base.witness if lev == -1 else base.s.grids[lev], cell)
+        summary.update(tightSpace="独立检查点" if lev == -1 else "网格中心",
+                       witnessCount=len(base.witness.panel) if hasattr(base,"witness") else 0,
+                       verification="离散时空复核，未证明连续域")
         which, branch = np.unravel_index(out.argmax(), out.shape)
         temperature = float(out[which, branch])
-        violations = np.flatnonzero(violated)
+        optical_seconds = spans.duration
+        salt = Crossings(ts)
+        gap = SALT_OUTLET_DESIGN_C - out
+        for i, row in enumerate(gap):
+            if outlet_gap[i] < 0 or (i and outlet_gap[i-1] < 0):
+                for audit in (spans, salt):
+                    audit.include(i, gap[i-1] if i else None, row, "temperature")
         exceed = None
-        if len(violations):
-            i = int(violations[0])
-            kind = "afd" if margins[i] < -1e-8 else "temperature"
-            ql, kl, y, L = details[i]
-            area = location(base.s.grids[ql], kl)["panel"] if kind == "afd" else ("W8" if out[i].argmax() == 0 else "E8")
-            exceed = dict(offset=i, at=base.civil(ts[i]), panel=area, kind=kind)
-        total = h.sum(axis=1)
-        seconds = np.diff(ts)
-        energy = float(((total[:-1] + total[1:]) * seconds * 0.5).sum() / 3600)
-        summary.update(state="risk" if exceed else "hold", feasible=not len(violations),
+        if spans.first:
+            when, kind, area = spans.first
+            exceed = dict(offset=float(when-ts[0]), at=base.civil(when), panel=area, kind=kind)
+        summary.update(state="risk" if exceed else "hold", feasible=not bool(violated.any()),
                        minimum=float(margins[j]), rawMinimum=float(raw.min()), tightPanel=loc["panel"],
                        tightAz=float(loc["az_deg"]), tightZ=float(loc["z_m"]),
-                       tightOffset=j, tightFD=fd, tightAFD=afd,
-                       peakFD=float(peaks.max()), maxUtil=float(ratios.max()),
+                       tightOffset=float(ts[j]-ts[0]), tightFD=fd, tightAFD=afd,
+                       tightSide="left" if j+1 < len(ts) and ts[j] == ts[j+1] else "right",
+                       peakFD=float(peaks.max()), maxUtil=float(ratios.max()) if np.isfinite(ratios.max()) else None,
                        outletPeak=temperature, outletPanel=("W8", "E8")[branch],
-                       outletOffset=int(which), first=exceed, absorbedMWh=energy,
-                       atRiskSamples=int(len(violations)))
+                       outletOffset=float(ts[which]-ts[0]), first=exceed,
+                       branchPeaks=out.max(axis=0).tolist(), opticalSeconds=optical_seconds,
+                       overheatSeconds=salt.duration, violationSeconds=spans.duration,
+                       terminalPass=not bool(violated[-1]), atRiskSamples=int(violated.sum()))
         return Trial(label, action, ts, knots, data, temp, flow, margins, details, total, True, summary)
 
     def potential(self, seed, hold):
@@ -240,13 +329,13 @@ class Forecast:
             ch = np.flatnonzero(ctrl.on != next_ctrl.on)  # include on mirrors changing aim
             aimed = np.flatnonzero(ctrl.on & next_ctrl.on & np.any(ctrl.pose != next_ctrl.pose, axis=1))
             ch = tuple(map(int, np.union1d(ch, aimed)))
-            yield Intervention(next_ctrl, "按计划换单", "day", next_t - 4, next_t, "基准日计划的下一张已复核镜单",
+            yield Intervention(next_ctrl, "按计划换单", "day", next_t - TRAVEL, next_t, "基准日计划的下一张已复核镜单",
                                ch, int(np.count_nonzero(ctrl.on & ~next_ctrl.on)), len(aimed))
         s = replace(base.s, vector=seed.optics.vector, dni=seed.optics.dni)
         p = Plan(s, base.sc, ctrl.pose, ctrl.on, seed.flow, seed.temp,
                  list(hold.optics[0].q), dict(plan_id=ctrl.id))
         actions, _ = candidates(p, base.cfg)
-        threshold = now + BUDGET + max(8, base.cfg["delay"])
+        threshold = now + BUDGET + max(LEAD, base.cfg["delay"])
         if hold.summary["first"] and hold.summary["first"]["offset"] <= threshold - now:
             return
         prio = ("cut32", "aim44", "cut125", "joint60", "cut250", "cut650")
@@ -260,7 +349,7 @@ class Forecast:
             if not len(rows):
                 continue
             yield Intervention(Control(c.plan, c.pose, c.on, ctrl.slot), c.label, "aps",
-                               threshold - 4, threshold, c.reason, tuple(map(int, rows)),
+                               threshold - TRAVEL, threshold, c.reason, tuple(map(int, rows)),
                                int(np.count_nonzero(ctrl.on & ~c.on)), int(aim.sum()))
 
     def run(self, seed):
@@ -272,7 +361,7 @@ class Forecast:
         hold = self.trial(seed)
         preview = {"hold": hold}
         recommendation = None
-        counts = dict(screened=0, verified=0)
+        counts = dict(screened=0, verified=0, verificationLimit=2, budgetSeconds=BUDGET, exhausted=False)
         summary = hold.summary
         status, reason = summary["state"], summary.get("reason")
         if hold.valid and summary["feasible"]:
@@ -283,6 +372,7 @@ class Forecast:
             trials = []
             for action in self.potential(seed, hold):
                 if time.perf_counter() - mark >= BUDGET * 0.68:
+                    counts["exhausted"] = True
                     break
                 a = self.trial(seed, action, (0,))
                 counts["screened"] += 1
@@ -291,6 +381,7 @@ class Forecast:
             max_verified = 2
             for a in sorted(trials, key=lambda v: v.summary["absorbedMWh"], reverse=True):
                 if time.perf_counter() - mark >= BUDGET * .87 or counts["verified"] >= max_verified:
+                    counts["exhausted"] = True
                     break
                 option = self.trial(seed, a.intervention)
                 counts["verified"] += 1
@@ -320,20 +411,20 @@ class Forecast:
     def preview_optics(trial: Trial, offset):
         if not trial.valid or offset not in PREVIEWS:
             raise ValueError("没有这项未来画面")
-        selected = int(np.searchsorted(trial.knots, trial.ts[offset]))
-        if selected == len(trial.knots) or trial.knots[selected] != trial.ts[offset]:
+        selected = int(right_indices(trial.knots, trial.ts[0] + offset))
+        if selected == len(trial.knots) or trial.knots[selected] != trial.ts[right_indices(trial.ts, trial.ts[0] + offset)]:
             raise ValueError("画面与预测时钟不匹配")
         return trial.optics[selected]
 
     def preview(self, trial: Trial, offset):
         from .ground import thumbnail
         o = self.preview_optics(trial, offset)
-        view = self.m.view(o, trial.temp[offset], trial.flow[offset])
+        view = self.m.view(o, trial.temp[right_indices(trial.ts, trial.ts[0] + offset)], trial.flow[right_indices(trial.ts, trial.ts[0] + offset)])
         # All five weather snapshots belong to this exact forecast publication.
         # No extra solver invocations and no look-ahead to subsequent observations.
         frames = []
         for at in PREVIEWS:
             o = self.preview_optics(trial, at)
             tile = thumbnail(o.dni, o.transmission, o.clouds, o.fraction)
-            frames.append(dict(tile, offset=at, simAt=self.m.civil(trial.ts[at])))
+            frames.append(dict(tile, offset=at, simAt=self.m.civil(trial.ts[right_indices(trial.ts, trial.ts[0] + at)])))
         return dict(view, groundStrip=frames)

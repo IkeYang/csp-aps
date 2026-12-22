@@ -15,14 +15,14 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from ..hami_v4.spec import ROOT
-from . import afd, catalog, daily
+from . import afd, assets, catalog, daily
 from .contract import strict_json
 from .journal import raw
 from .model import BASE_START, DAY_ID
 from .runtime import Monitor
 from .studio import Studio
 
-WEB = ROOT / "src/cspaps/data/twin5"
+WEB = Path(__file__).resolve().parents[1] / "data/twin5"
 OUT = Path(os.environ.get("HAMI_V5_OUT", ROOT / "results/hami_v5")).expanduser().resolve()
 LOG = logging.getLogger("hami.v5.web")
 
@@ -109,11 +109,28 @@ class Handler(BaseHTTPRequestHandler):
         m = self.server.monitor
         if path in ("/", "/ui"):
             return self._asset(WEB / "index.html")
-        if path in ("/app.js", "/style.css", "/scene5.js", "/icons.svg", "/cases-ui.js", "/render-ui.js",
+        if path == "/machinery.js":
+            return self._reply(200, assets.browser_library(), "text/javascript; charset=utf-8")
+        if path == "/scales.js":
+            return self._reply(200,b"const HamiColorBook="+(WEB/"scales.json").read_bytes()+b";",
+                               "text/javascript; charset=utf-8")
+        if path in ("/console.css","/evidence-ui.js","/compare-ui.js","/app.js", "/style.css", "/field5.js", "/scene5.js", "/icons.svg", "/cases-ui.js", "/render-ui.js",
                     "/workspaces.js", "/plots.js", "/afd-ui.js", "/afd.css", "/dni-ui.js", "/dni.css"):
             return self._asset(WEB / path[1:])
         if path == "/favicon.ico":
             return self._reply(204, b"", "image/x-icon")
+        if path == "/api/v5/studies":
+            return self._json(dict(items=self.server.studies.listing()))
+        if path.startswith("/api/v5/studies/"):
+            route=path.removeprefix("/api/v5/studies/").split("/")
+            if len(route)==1:
+                return self._json(self.server.studies.load(route[0]))
+            if len(route)==2 and route[1]=="comparison.zip":
+                return self._stream(self.server.studies.load(route[0],True),"study-"+route[0]+".zip")
+            raise ValueError("无效的研究记录")
+        if path == "/api/v5/evidence":
+            from .evidence import report
+            return self._json(report(m.model, getattr(self.server,"source_audit",None)))
         if path == "/api/v5/afd/options":
             return self._json(afd.options())
         if path == "/api/v5/afd/jobs":
@@ -127,7 +144,8 @@ class Handler(BaseHTTPRequestHandler):
             if len(route) == 2 and route[1] == "frame":
                 return self._json(catalog.frame(route[0], qs.get("branch", ["aps"])[0],
                                                 float(qs.get("time", [0])[0]), qs.get("side", ["after"])[0],
-                                                trials=self.server.days.trials))
+                                                trials=self.server.days.trials,
+                                                anchor_second=float(qs["anchor"][0]) if "anchor" in qs else None))
             if len(route) == 2 and route[1] == "timeline":
                 cell = qs.get("cell", [None])[0]
                 return self._json(catalog.timeline(route[0], qs.get("branch", ["aps"])[0],
@@ -142,6 +160,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(m.capture.info(route[0]))
             if len(route) == 2 and route[1] == "frame":
                 return self._json(m.capture.scene(route[0]).display(float(qs.get("time", [0])[0])))
+        if path == "/api/v5/render/capabilities":
+            from .film_options import renderer_info
+            return self._json(renderer_info())
         if path == "/api/v5/render/jobs":
             return self._json(dict(items=self.server.studio.listing()))
         if path.startswith("/api/v5/render/jobs/"):
@@ -167,6 +188,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(dict(source=source, session=frame["session"],
                                    samples=m.journal.history(source, frame["session"], int(qs.get("n", [90])[0]),
                                                              trend=qs.get("trend") == ["1"])))
+        if path == "/api/v5/actions.csv":
+            from .journal import export_commands
+            source = self._source(qs)
+            snapshot = m.current(source)
+            if source != "virtual" or snapshot.get("quality") != "good":
+                raise ValueError("仅在线虚拟采样可导出当前会话逐镜动作证据")
+            content = export_commands(m.journal.batches(source,snapshot["session"],limit=30),
+                        **{k:qs[k][0] for k in ("mirror","stage","kind") if k in qs})
+            return self._reply(200,content,"text/csv; charset=utf-8",
+                               headers={"Content-Disposition":'attachment; filename="virtual-evidence.csv"'})
+        if path == "/api/v5/actions/frame":
+            snapshot = m.current("virtual")
+            if (self._source(qs) != "virtual" or snapshot["quality"] != "good" or
+                    snapshot["session"] != qs.get("session", [""])[0] or m.model is None):
+                raise ValueError("事件采样不可验证，限当前会话的虚拟场景")
+            return self._json(m.capture.observation(snapshot["session"], float(qs["time"][0]), m.model.geometry()))
         if path == "/api/v5/actions":
             source = self._source(qs)
             snapshot = m.current(source)
@@ -196,7 +233,13 @@ class Handler(BaseHTTPRequestHandler):
             identifier = qs.get("id", [m.day_name])[0]
             if path.endswith("/day"):
                 value = daily.info(identifier)
-                return self._json(dict(value, active=identifier == m.day_name))
+                from .events import LEAD
+                active = identifier == m.day_name
+                model = m.model if active else None
+                return self._json(dict(value, active=active,
+                    conflicts=getattr(model, "schedule_notes", None), effectiveEnd=model.civil(model.cutoff) if model else None,
+                    leadSeconds=LEAD,
+                    actualOptics=model.geometry().get("optics") if model else None))
             schedule = path.endswith(".zip")
             return self._stream(daily.download(identifier, schedule), "Hami-schedule.zip" if schedule else "Hami-day.csv")
         if path == "/api/v5/scene":
@@ -285,13 +328,20 @@ class Handler(BaseHTTPRequestHandler):
                 raise PermissionError("需要本机控制台会话")
             if self.headers.get_content_type() != "application/json":
                 raise ValueError("虚拟试验仅接收 JSON")
+            path = urlsplit(self.path).path
             size = int(self.headers.get("Content-Length", 0))
-            if not 1 <= size <= 16384:
+            if not 1 <= size <= (512*1024 if path=="/api/v5/afd/preflight" else 16384):
                 raise ValueError("请求数据大小超出范围")
             data = strict_json(self.rfile.read(size))
-            path = urlsplit(self.path).path
             if path == "/api/v5/simulation":
                 self._json(self.server.monitor.submit(data))
+            elif path == "/api/v5/studies/cancel":
+                self._json(self.server.studies.cancel(data))
+            elif path == "/api/v5/studies":
+                self._json(self.server.studies.submit(data,self.server.monitor.model),202)
+            elif path == "/api/v5/afd/preflight":
+                from .limits import preflight
+                self._json(preflight(data))
             elif path == "/api/v5/afd/preview":
                 self._json(afd.preview(data))
             elif path == "/api/v5/afd/jobs":
@@ -300,6 +350,8 @@ class Handler(BaseHTTPRequestHandler):
                 if self.server.monitor.model is None:
                     raise ValueError("后台尚在校验工程镜位")
                 self._json(self.server.days.submit(data, self.server.monitor.model), 202)
+            elif path == "/api/v5/render/preview":
+                self._json(self.server.studio.preview(data))
             elif path == "/api/v5/render/jobs":
                 self._json(self.server.studio.submit(data), 202)
             elif path == "/api/v5/render/control":
@@ -335,6 +387,9 @@ def start_type(value):
 
 def main():
     p = argparse.ArgumentParser(description="哈密一期 V5 · 实时数字孪生（本机仿真和只读）")
+    p.add_argument("--synthetic",action="store_true",help="仅在独立目录生成并加载无现场资料的合成示例")
+    p.add_argument("--study",type=Path,help="可选的本地同工况封存结果目录")
+    p.add_argument("--source-audit",type=Path,default=os.getenv("HAMI_V5_AUDIT"),help="独立测绘核查结果 source-audit.json")
     p.add_argument("--port", type=int, default=8766)
     p.add_argument("--state", type=Path, default=OUT / "runtime")
     p.add_argument("--feed-file", type=Path, default=os.getenv("HAMI_V5_FEED_FILE"))
@@ -344,12 +399,17 @@ def main():
     p.add_argument("--verbose", action="store_true")
     p.add_argument("--local-render", action="store_true", help="无需用户 systemd，保留进程限额")
     args = p.parse_args()
+    if args.synthetic and not os.getenv("HAMI_V5_SYNTHETIC"):
+        p.error("合成示例请使用 python -m cspaps.hami_v5 --synthetic")
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
     m = Monitor(args.state.resolve(), args.feed_file, args.day, args.start, args.optical_threads)
     studio = Studio(args.state.resolve(), m.capture, use_systemd=not args.local_render)
     days = daily.DailyJobs(args.state.resolve(), scoped=not args.local_render)
     server = Server(args.port, m, studio, days)
+    from .research import Studies
+    server.studies = Studies(args.state.resolve(),args.study,model=lambda: m.model)
+    server.source_audit = args.source_audit
     m.launch()
     studio.launch()
     print(f"Hami V5 on http://localhost:{server.server_port}/", flush=True)
@@ -360,5 +420,6 @@ def main():
         pass
     finally:
         server.server_close()
+        server.studies.close()
         studio.close()
         m.close()

@@ -400,7 +400,8 @@ def film_frame(scene, folder, rows, cfg, i, *, proof=None, engineering_overlay=N
             )
 
     orig = open_raw(i + 1)
-    orig = ImageEnhance.Color(orig).enhance(1.11)
+    if cfg.get("presentation") != "v5":
+        orig = ImageEnhance.Color(orig).enhance(1.11)
     show = orig.copy()
     g = Graphic(show)
     g.text(58, 57, "哈密一期    /    镜场仿真", 25, WHITE, True, shade=True)

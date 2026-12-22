@@ -337,6 +337,10 @@ const HamiDni=(()=>{
   for(const btn of host.children)btn.setAttribute('aria-pressed',String(+btn.dataset.dniTime===active));
   host.hidden=false
  }
+ function forecastStrip(host,frame,active,fn,A){
+  if(!frame?.raw.groundStrip?.length){if(host)host.hidden=true;return}
+  strip(host,frame.raw.groundStrip,frame.s,active,fn,A)
+ }
 
  function mount(A,stage,ops){
   const n=A.number,e=A.escape,icon=A.icon;
@@ -945,5 +949,5 @@ const HamiDni=(()=>{
    host.hidden=kind!=='custom';if(host.hidden)t=0;render()
   }
  }
- return {mount,decorate,history,cloudPlanner}
+ return {mount,decorate,forecastStrip,history,cloudPlanner}
 })();

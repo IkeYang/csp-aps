@@ -29,6 +29,7 @@ def test_preview_all_levels_profiles_and_branches():
                 assert point["work"] == pytest.approx(point["limit"]*.938)
 
 
+@pytest.mark.hami_archive
 def test_simulated_limits_follow_both_serial_routes_and_sector_selection():
     info = catalog.info("B")
     f = catalog.frame("B", "aps", 112)
@@ -69,6 +70,7 @@ def test_single_day_and_case_keep_the_same_afds_and_verify_source():
         afd.preview(dict(cfg=chosen,panel="E1",u=.5,state=dict(temperature=450,flow=-1.)))
 
 
+@pytest.mark.hami_archive
 def test_prebuilt_examples_are_paired_and_comparisons_are_gated():
     groups = examples.catalog()
     assert len(groups["weather"]) == len(groups["limits"]) == 6

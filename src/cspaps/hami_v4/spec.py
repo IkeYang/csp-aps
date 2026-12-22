@@ -43,6 +43,7 @@ STATUS = dict(
     risk="预测存在越线",
 )
 DEFAULT = dict(
+    optics="legacy",
     time="2026-06-21T13:42",
     dni=800.0,
     scenario="S3-P0",
@@ -128,6 +129,7 @@ def normalize(request):
     cfg["cloud"] = {**DEFAULT["cloud"], **cfg["cloud"]}
     for k, opts in (
         ("pump", PUMPS),
+        ("optics", ("legacy","joint-rect/1")),
         ("weather", WEATHER),
         ("mode", ("dual", "single")),
         ("dispatch", ("E1", "near", "all")),
@@ -238,6 +240,10 @@ def normalize(request):
     cfg["beta"] = sc.cfg["beta"]
     for k in ("a", "b"):
         cfg[k] = sc.cfg["thermal"][k]
+    # Pre-joint archives are hashed without this key. Never re-sign or
+    # reinterpret a historical scene as a joint-occlusion calculation.
+    if "optics" not in request:
+        cfg.pop("optics")
     return cfg, sc
 
 
@@ -248,7 +254,7 @@ def source_hash():
         *folder.with_name("hami_v3").glob("*.py"),
         *(
             folder.parent / name
-            for name in ("hami.py", "hami_study.py", "sun.py", "receiver.py", "optics.py")
+            for name in ("hami.py", "hami_study.py", "sun.py", "receiver.py", "optics.py", "hami_shadow.py", "shading.py")
         ),
     ]
     return digest({p.relative_to(ROOT).as_posix(): sha(p) for p in paths})

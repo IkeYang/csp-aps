@@ -60,13 +60,15 @@ const HamiPlots=(()=>{
   ctx.setLineDash([]);ctx.fillStyle='#91aab9';ctx.textBaseline='top';ctx.textAlign='left';ctx.fillText(opts.start||'较早采样',l,bo+4);
   ctx.textAlign='right';ctx.fillText(opts.end||'最新',r,bo+4)
  }
- function heatmap(canvas,f,layer,selection){
+ function heatmap(canvas,f,layer,selection,independent=null,reference=null){
   const width=canvas.width,height=canvas.height,ctx=canvas.getContext('2d',{alpha:false});
   ctx.fillStyle='#0b1720';ctx.fillRect(0,0,width,height);
   if(!f){
    ctx.fillStyle='#9eb4c2';ctx.font='20px system-ui';ctx.textAlign='center';ctx.fillText('无可信热流帧',width/2,height/2);return
   }
   const [nz,na]=f.s.grid,tmp=document.createElement('canvas');tmp.width=na;tmp.height=nz;
+  const group=canvas.dataset.group,span=group==='west'||group==='east'?na/2:na,first=group==='west'?span:0;
+  const xFrom=u=>(u*na-first)/span*width;
   const tc=tmp.getContext('2d'),image=tc.createImageData(na,nz);
   const core=HamiScene.core,pixels=core.texture(f,layer==='material'?'fd':layer);
   for(let j=0;j<nz;j++)for(let i=0;i<na;i++){
@@ -76,22 +78,40 @@ const HamiPlots=(()=>{
    }else image.data.set(pixels.subarray(a,a+4),b);
   }
   tc.putImageData(image,0,0);ctx.imageSmoothingEnabled=false;
-  ctx.drawImage(tmp,0,0,width,height);
+  ctx.drawImage(tmp,first,0,span,nz,0,0,width,height);
+  if(layer!=='material'&&f.flags){
+   ctx.strokeStyle='#503456';ctx.lineWidth=1;
+   f.flags.forEach((x,i)=>{if(!(x&1))return;
+    const left=xFrom((i%na)/na),bottom=(nz-Math.floor(i/na))*height/nz;
+    ctx.beginPath();ctx.moveTo(left,bottom);ctx.lineTo(left+width/span,bottom-height/nz);ctx.stroke()
+   })
+  }
   ctx.strokeStyle='#e0f5fa57';ctx.lineWidth=1;
   for(let j=1;j<16;j++){
-   ctx.beginPath();ctx.moveTo(width*j/16,0);ctx.lineTo(width*j/16,height);ctx.stroke();
+   ctx.beginPath();ctx.moveTo(xFrom(j/16),0);ctx.lineTo(xFrom(j/16),height);ctx.stroke();
   }
-  if(Number.isInteger(selection)){
-   const sx=(selection%na+.5)*width/na,sy=(nz-.5-Math.floor(selection/na))*height/nz;
-   ctx.strokeStyle='#000b12';ctx.lineWidth=5;ctx.strokeRect(sx-7,sy-7,14,14);
-   ctx.strokeStyle='#b1ffee';ctx.lineWidth=2;ctx.strokeRect(sx-7,sy-7,14,14)
+  if((Number.isInteger(selection)||reference)&&layer!=='material'){
+   const sx=xFrom(reference?reference.az_deg/360:(selection%na+.5)/na),
+     sy=reference?height*(1-(reference.z_m-f.s.receiver.bottom)/f.s.receiver.height):(nz-.5-Math.floor(selection/na))*height/nz;
+   for(const [r,stroke,line] of [[8,'#031421',5],[8,'#eff9ff',2],[3,'#031421',2]]){
+    ctx.beginPath();ctx.arc(sx,sy,r,0,2*Math.PI);ctx.lineWidth=line;ctx.strokeStyle=stroke;ctx.stroke()
+   }
+  }
+  if(independent&&layer==='margin'&&finite(independent.az_deg)&&finite(independent.z_m)){
+   const x=xFrom(independent.az_deg/360),y=height*(1-(independent.z_m-f.s.receiver.bottom)/f.s.receiver.height);
+   ctx.save();ctx.translate(x,y);ctx.rotate(Math.PI/4);
+   for(const [w,color] of [[4,'#1a2431'],[2,'#ffd579']]){
+    ctx.lineWidth=w;ctx.strokeStyle=color;ctx.strokeRect(-8,-8,16,16)
+   }
+   ctx.restore()
   }
  }
  function heatIndex(canvas,f,event){
   const r=canvas.getBoundingClientRect(),[nz,na]=f.s.grid;
   const u=Math.max(0,Math.min(.999999,(event.clientX-r.left)/r.width)),
         v=Math.max(0,Math.min(.999999,1-(event.clientY-r.top)/r.height));
-  return Math.floor(v*nz)*na+Math.floor(u*na)
+  const group=canvas.dataset.group,span=group==='west'||group==='east'?na/2:na,first=group==='west'?span:0;
+  return Math.floor(v*nz)*na+first+Math.floor(u*span)
  }
  return {spark,timeseries,heatmap,heatIndex};
 })();

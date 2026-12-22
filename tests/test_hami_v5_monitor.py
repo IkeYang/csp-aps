@@ -180,6 +180,9 @@ def test_unsafe_or_standby_sample_supersedes_preceding_good_forecast(monitor):
         m.frame=dict(current=dict(state=current))
         a=m.current("virtual")["assessment"]
         assert a["state"]==expected and a["forecastId"] is None
+        m.frame = dict(current=dict(state="tracking"))
+        assert m.current("virtual")["assessment"]["forecastId"] is None
+        assert m.forecast is None
     m.frame_mono -= 10
     assert m.current("virtual")["quality"]=="stale"
 
@@ -240,7 +243,8 @@ def test_window_uses_json_safe_bool_at_night_and_across_midnight():
 
 @pytest.mark.parametrize("seconds,active", [(0.,False), (99.,False), (86399.,False), (86400.,False),
                                             (86499.,False), (86500.,True), (86697.,True), (172800.,False)])
-def test_monitoring_frame_json_and_tracking_recovery_across_day_switches(seconds, active):
+@pytest.mark.parametrize("residual", [False, True])
+def test_monitoring_frame_json_and_tracking_recovery_across_day_switches(seconds, active, residual):
     model=object.__new__(DayModel)
     model.switches=np.array([100.,200.,300.])
     model.controls=(None,None,None)
@@ -254,14 +258,14 @@ def test_monitoring_frame_json_and_tracking_recovery_across_day_switches(seconds
     model.civil=lambda sec:str(sec)
     model.day_index=lambda sec:int(sec//86400)+1
     model.geometry=lambda:{"id":"layout-test"}
-    control=NS(slot=None,id="standby",on=np.ones(16,dtype=bool))
+    control=NS(slot=None,id="standby",on=np.full(16, active or residual, dtype=bool))
     optics=NS(seconds=seconds,ctrl=control,q=[np.ones(16)*200],heat_mw=np.ones(16),dni=0.,transmission=np.ones(16))
     weather=NS(settings={"weather":"clear"},pump="normal")
 
     frame=runtime_module.monitoring_frame(model,"session-test",1,1.,optics,np.ones((2,8))*530,
                                           np.ones(2)*400,np.ones(2)*400,weather,False)
 
-    assert frame["current"]["state"] == ("tracking" if active else "standby")
+    assert frame["current"]["state"] == ("tracking" if active else "withdrawing" if residual else "standby")
     assert type(frame["current"]["afdValid"]) is bool
     assert frame["current"]["afdValid"] is active
     assert frame["metrics"]["margin"] == (750. if active else None)

@@ -62,6 +62,8 @@ def group_pick(s, scenario, b, maps, limits, flows, transient=None, reserve=0.):
     q,mask=work.operate(b,maps,flows,plan,transient)
     mask &= allowed
     if not np.all(allowed):
+        if getattr(model, "review", None):
+            b = b.joint(model.case,model.field.xyz,mask,model.review)
         q=incident(b,s.grids[0],mask)*1000
     return q/1000,mask,plan
 
@@ -113,8 +115,10 @@ def verify(s,sc,b,mask,outlets,flows,*,seconds=0.,grids=None):
         raise ValueError("镜单包含不可用 KKS")
     checks=[]
     fields=[]
+    from .witness import combine, inspect
     temp=means(outlets)
-    for g in s.grids if grids is None else grids:
+    chosen = s.grids if grids is None else tuple(grids)
+    for g in chosen:
         q=incident(b,g,mask)
         limits=sc.grid(g,s.model.rec,temp,flows)
         measured=audit(q,limits,sc,g,seconds)
@@ -123,7 +127,52 @@ def verify(s,sc,b,mask,outlets,flows,*,seconds=0.,grids=None):
                         raw_min_kw=limits.min(),raw_max_kw=limits.max(),limits_id=key(limits))
         checks.append(measured)
         fields.append((q,limits))
+    other = inspect(s, sc, b, mask, temp, flows, chosen, [f[0] for f in fields])
+    for row in checks:
+        combine(row, other)
     return checks,fields
+
+
+def repair_spots(s, sc, c, b, flows, checks, fields, *, budget=8):
+    """Feedback of a violated point to a whole-mirror cut, then all grids again.
+
+    This is a feasible-solution heuristic, never an infeasibility certificate.
+    A zero capacity removes every strictly positive contributor at that point.
+    """
+    from ..receiver import surface_normal, surface_point
+    from .witness import contributions
+    from types import SimpleNamespace
+
+    for _ in range(budget):
+        worst = min(checks, key=lambda row: row["left"])
+        if worst["check_pass"]:
+            break
+        az, h = np.array([worst["left_az_deg"]]), np.array([worst["left_z_m"]])
+        at = SimpleNamespace(points=surface_point(s.model.rec, az, h), normals=surface_normal(az))
+        f = contributions(masked(b,c.on), at, 0)
+        order = np.flatnonzero(f > 0)
+        if not len(order):
+            break
+        order = order[np.argsort(-f[order], kind="stable")]
+        cap = max(0., f.sum()+worst["left"])
+        # Refit to the working reserve after discovering the missed capacity.
+        target = cap * sc.work / sc.check
+        nkeep = np.searchsorted(np.cumsum(f[order[::-1]]), target, side="right")
+        remove = order[:max(1, len(order)-nkeep)]
+        mask = c.on.copy()
+        mask[remove] = False
+        if not mask.any():
+            break
+        if getattr(s.model, "review", None):
+            b = b.joint(s.model.case,s.model.field.xyz,mask,s.model.review)
+        q = incident(b, s.grids[0], mask)
+        power = heat(q,s.grids[0])
+        t = salt_temperatures(power, flows)
+        note = dict(stop="spatial_cut", panel=worst["left_panel"], az_deg=float(az[0]),
+                    z_m=float(h[0]), removed=len(remove), left=worst["left"])
+        c = replace(c, on=mask, q=q, outlets=t, power=float(power.sum()), history=c.history+[note])
+        checks,fields = verify(s,sc,b,mask,t,flows)
+    return c, checks, fields
 
 
 def solve_static(s,sc,flows=(RATED_FLOW,RATED_FLOW),*,initial=None,fixed=None,library=None):
@@ -134,7 +183,7 @@ def solve_static(s,sc,flows=(RATED_FLOW,RATED_FLOW),*,initial=None,fixed=None,li
     fixed_old=sc.cfg["initial_state"]=="fixed_old"
     if fixed_old:
         pose,mask=(s.pose,s.mask[0]) if fixed is None else fixed
-        q=incident(s.beams(pose),s.grids[0],mask)
+        q=incident(s.beams(pose,on=mask),s.grids[0],mask)
         power=heat(q,s.grids[0])
         outlets=salt_temperatures(power,flows)
         candidates.append(Pick(pose,mask,q,outlets,float(power.sum()),"B00-frozen",[],"fixed_old"))
@@ -159,8 +208,14 @@ def solve_static(s,sc,flows=(RATED_FLOW,RATED_FLOW),*,initial=None,fixed=None,li
     trials=[dict(label=c.label,power_mw=c.power,online=int(c.on.sum()),mask_id=key(c.on),
                  plan_id=key(c.on,c.pose),iterations=len(c.history)) for c in ordered]
     for rank,c in enumerate(ordered):
-        b=s.beams(c.pose)
+        b=s.beams(c.pose, on=c.on)
         checks,fields=verify(s,sc,b,c.on,c.outlets,flows)
+        if not fixed_old and any(not r["check_pass"] for r in checks):
+            previous = len(c.history)
+            c, checks, fields = repair_spots(s,sc,c,b,flows,checks,fields)
+            histories.extend(dict(label=c.label, **row) for row in c.history[previous:])
+            trials[rank].update(repaired=len(c.history)>previous, power_mw=c.power,
+                                online=int(c.on.sum()), mask_id=key(c.on), plan_id=key(c.on,c.pose))
         cold=np.all(c.outlets[:,-1]<=SALT_OUTLET_DESIGN_C)
         feasible=bool(all(ch["check_pass"] for ch in checks) and cold)
         trials[rank].update(audited=True,passed=feasible)
@@ -202,7 +257,7 @@ def write_static(s, sc, folder, experiment, flows=(RATED_FLOW,RATED_FLOW), *,
     csv_out(folder/"iterations.csv",histories)
     csv_out(folder/"candidates.csv",trials)
     csv_out(folder/"grids.csv",checks)
-    b=s.beams(c.pose)
+    b=s.beams(c.pose, on=c.on)
     per_source=sector_maps(s,b,c.on,s.grids[0])
     raw={f"{name}{i}":arr for i,pair in enumerate(fields) for name,arr in zip(("q","l"),pair)}
     np.savez_compressed(folder/"static.npz",pose=c.pose,on=c.on,outlets=c.outlets,

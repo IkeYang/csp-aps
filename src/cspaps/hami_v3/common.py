@@ -64,7 +64,8 @@ def csv_out(path, rows, **kwargs):
 
 
 def masked(b, active):
-    return Beams(b.aim, b.t, b.sigma, b.power * active)
+    return Beams(b.aim, b.t, b.sigma, b.power * active, b.visibility, b.solar,
+                 None if b.unobstructed is None else b.unobstructed*active)
 
 
 def subset(b, idx):
@@ -75,6 +76,8 @@ def incident(b, grid, on=None):
     """kW/m², point values at cell centres. DNI has already been included."""
     if on is not None:
         b = masked(b, on)
+    if hasattr(grid, 'project'):
+        return grid.project(b)
     return b.grouped(grid, np.zeros(len(b.power), dtype=np.int64), 1)[0] / 1000.
 
 
@@ -92,6 +95,9 @@ def means(outlets):
 
 
 def location(grid, k):
+    if hasattr(grid, "reason"):
+        return dict(panel=PANEL_NAMES[grid.panel[k]], az_deg=float(grid.azimuth_deg[k]),
+                    z_m=float(grid.z[k]), cell=int(k), reason=str(grid.reason[k]))
     return dict(panel=PANEL_NAMES[grid.panel[k]], az_deg=grid.azimuth_deg[k % grid.shape[1]],
                 z_m=grid.z[k // grid.shape[1]], cell=int(k))
 
@@ -99,7 +105,11 @@ def location(grid, k):
 def allowed(kks, status=None):
     if kks.controller_kks.isna().any() or kks.controller_kks.duplicated().any():
         raise ValueError("控制箱 KKS 缺失或重复")
-    valid = kks.remark.fillna("").eq("").to_numpy(dtype=bool,copy=True)
+    for name in ("column_kks","pillar_kks"):
+        if name in kks and (kks[name].isna().any() or kks[name].duplicated().any()
+                            or set(kks[name]) & set(kks.controller_kks)):
+            raise ValueError("立柱 KKS 缺失、重复或与控制箱重叠")
+    valid = kks.remark.astype("string").fillna("").eq("").to_numpy(dtype=bool,copy=True)
     if status is not None:
         table = status.set_index("controller_kks", verify_integrity=True)
         if set(table.index) != set(kks.controller_kks) or not table.available.isin([0, 1]).all():
@@ -130,17 +140,22 @@ class Snapshot:
     def sector(self):
         return self.model.sector
 
-    def beams(self, pose=None, vector=None, dni=None):
+    def beams(self, pose=None, vector=None, dni=None, *, on=None):
         az, z = make_aims(self.model.case, self.sector, self.pose if pose is None else pose)
         return beams_at(self.model.case, self.model.field.xyz, az, z,
-                        self.vector if vector is None else vector, self.dni if dni is None else dni)
+                        self.vector if vector is None else vector, self.dni if dni is None else dni,
+                        on=on, review=self.model.review)
 
 
 def snapshot(time=None, dni=None, status=None, *, case_path=CASE, baseline=BASE):
     case = load_case(case_path)
     model = FieldModel(case, build_field(case), OPERATING_GRID)
     crosswalk = Path(case_path).with_name("kks_map.csv")
-    kks = pd.read_csv(crosswalk).set_index("id", verify_integrity=True).loc[model.field.ids]
+    kks = pd.read_csv(crosswalk).set_index("id")
+    if (not kks.index.is_unique or set(kks.index) != set(model.field.ids)
+            or not {"column_kks","pillar_kks"}.intersection(kks.columns)):
+        raise ValueError("镜号和双 KKS 清单未一一对应")
+    kks = kks.loc[model.field.ids]
     meta = json.loads((baseline/"case.json").read_text(encoding="utf8"))
     layout = case.resolve(case.field.layout_file)
     if meta["layout_sha256"] != sha(layout) or list(PANEL_NAMES) != meta["panels"]:

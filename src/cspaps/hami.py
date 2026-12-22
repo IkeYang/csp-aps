@@ -14,6 +14,7 @@ from scipy.optimize import linprog
 from scipy.special import gammainc
 
 from . import optics
+from .hami_shadow import Review, Visibility, visibility
 from .receiver import (ReceiverGrid, absorptivity_at, build_grid, heliostat_azimuth,
                        incident_limit_w_m2, panel_of, surface_normal, surface_point)
 
@@ -208,6 +209,19 @@ class Beams:
     t: np.ndarray
     sigma: np.ndarray
     power: np.ndarray
+    visibility: Visibility | None = None
+    solar: np.ndarray | None = None
+    unobstructed: np.ndarray | None = None
+
+    def joint(self, case, xyz, on, config):
+        if len(xyz) != len(self.t) or self.solar is None or self.unobstructed is None:
+            raise ValueError("完整镜场及原始光束缺失，不能做联合遮挡复核")
+        normal = self.solar+self.t
+        normal /= np.maximum(1.e-12,np.linalg.norm(normal, axis=1, keepdims=True))
+        vis = visibility(xyz, normal, self.solar, self.t, case.heliostat, case.receiver,
+                         on=on, review=config)
+        return Beams(self.aim, self.t, self.sigma, self.unobstructed*vis.combined,
+                     vis, self.solar, self.unobstructed)
 
     def grouped(self, grid, groups, ng):
         n = grid.shape[1]
@@ -219,14 +233,19 @@ class Beams:
                                     self.aim, self.t, self.sigma, self.power)
 
 
-def beams_at(case, xyz, az, z, sun_vec, dni):
+def beams_at(case, xyz, az, z, sun_vec, dni, *, review=None, on=None):
     aim = surface_point(case.receiver, az, z)
     _, t, distance, cosine = optics.heliostat_geometry(xyz, aim, sun_vec)
     hel = case.heliostat
     sigma = optics.beam_sigma(distance, cosine, hel, case.sun)
     power = dni * hel.area * hel.reflectivity * hel.cleanliness * cosine * optics.attenuation(
         distance, case.atmosphere)
-    return Beams(aim, t, sigma, power)
+    plain = Beams(aim, t, sigma, power, solar=np.asarray(sun_vec), unobstructed=power)
+    if review is None and case.shading.enabled:
+        if on is None:
+            raise ValueError("启用遮挡须显式给出全镜场在投掩码或使用联合复核配置")
+        review = Review(samples=case.shading.n_points, tower=case.shading.tower_shadow)
+    return plain if review is None else plain.joint(case,xyz,on,review)
 
 
 def branch_caps(flows):
@@ -298,11 +317,12 @@ def optimize_load(maps, grid, flows=RATED_FLOW, margin=AFD_MARGIN, reserve=GRID_
 
 
 class FieldModel:
-    def __init__(self, case, field, resolution=(128, 32)):
+    def __init__(self, case, field, resolution=(128, 32), *, review=None):
         if case.receiver.n_panels != 16 or case.heliostat.tracking_error_mrad != 0:
             raise ValueError("哈密理想瞄准模型要求 16 屏、零跟踪误差")
-        if case.shading.enabled:
-            raise ValueError("分扇区响应叠加要求关闭镜间阴影与遮挡")
+        if case.shading.enabled and review is None:
+            raise ValueError("分扇区响应叠加要求关闭镜间阴影与遮挡，或显式使用联合复核配置")
+        self.review = review
         if resolution[0] < 16 or resolution[1] < 2:
             raise ValueError("全周计算至少要有 16 列、2 行表面网格")
         self.case, self.field = case, field
@@ -333,7 +353,7 @@ class FieldModel:
         if not np.isfinite(dni).all() or np.any(np.asarray(dni) < 0):
             raise ValueError("DNI 必须为有限非负数")
         az, z = make_aims(self.case, self.sector, targets)
-        b = beams_at(self.case, self.field.xyz, az, z, vector, dni)
+        b = beams_at(self.case, self.field.xyz, az, z, vector, dni, review=self.review)
         return b, b.grouped(self.grid, self.group, N_GROUPS)
 
     def operate(self, b, maps, flows=RATED_FLOW, plan=None, transient=None):
@@ -346,6 +366,8 @@ class FieldModel:
         active = self.ranks < counts[self.group]
         mask_groups = np.zeros(len(active), dtype=np.int64)
         for iteration in range(18):
+            if self.review is not None:
+                b = b.joint(self.case,self.field.xyz,active,self.review)
             real = Beams(b.aim, b.t, b.sigma, b.power * active)
             flux = real.grouped(grid, mask_groups, 1)[0]
             heat = panel_heat(flux, grid)

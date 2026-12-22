@@ -14,6 +14,8 @@ import yaml
 from .common import BRANCH, NAMES, NOTE, ROOT, location
 
 PRESETS_FILE = ROOT/"cases"/"hami_v3"/"afd_presets.yaml"
+if not PRESETS_FILE.is_file():
+    PRESETS_FILE = Path(__file__).resolve().parents[1]/"data/twin5/afd_presets.yaml"
 BOOK = yaml.safe_load(PRESETS_FILE.read_text(encoding="utf8"))
 DEFAULT = BOOK["defaults"]
 VERSION = BOOK["version"]
@@ -68,7 +70,7 @@ def physical_factor(p, beta, bands):
     return float(np.average(f,weights=widths*(v-u)))
 
 
-def parse_table(text, panels):
+def parse_table(text, panels, *, include_flags=False):
     if not isinstance(text,str):
         raise ValueError("缺少输入 CSV 内容")
     reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
@@ -77,6 +79,10 @@ def parse_table(text, panels):
     if len(set(reader.fieldnames)) != len(reader.fieldnames):
         raise ValueError("CSV 不能有重复列名")
     table = {p:[] for p in panels}
+    columns = set(reader.fieldnames) - {"panel", "u", "value", "type", "unit", "forbidden", "zero_capacity"}
+    if columns:
+        raise ValueError("不支持这些限值维度或字段 " + ", ".join(sorted(columns)))
+    flags = {p:[] for p in panels}
     kinds = set()
     for line,row in enumerate(reader,2):
         if None in row:
@@ -91,15 +97,19 @@ def parse_table(text, panels):
         u = finite(row["u"],f"第 {line} 行高度",0,1)
         x = finite(row["value"],f"第 {line} 行限值",0)
         flag = (row.get("forbidden") or "false").lower()
-        if flag not in {"true","1","false","0"} or (x==0)!=(flag in {"true","1"}):
-            raise ValueError(f"CSV 第 {line} 行零限值需显式标记禁照")
+        zero = (row.get("zero_capacity") or "false").lower()
+        forbidden, capacity = flag in {"true","1"}, zero in {"true","1"}
+        if (not {flag,zero} <= {"true","1","false","0"} or (x==0) != (forbidden or capacity)
+                or (forbidden and capacity)):
+            raise ValueError(f"CSV 第 {line} 行零限值须显式区分禁照或零容量")
+        flags[p].append(forbidden)
         if table[p] and u<=table[p][-1][0]:
             raise ValueError(f"CSV 第 {line} 行 {p} 高度必须严格递增")
         table[p].append((u,x))
     for p, data in table.items():
         if len(data)<2 or data[0][0]!=0 or data[-1][0]!=1:
             raise ValueError(f"{p} 缺少屏底或屏顶")
-    return kinds.pop(), table
+    return (kinds.pop(), table, flags) if include_flags else (kinds.pop(), table)
 
 
 def incident_basis(values, basis, alpha, area_basis="receiver_surface"):
@@ -170,9 +180,9 @@ def resolve(spec):
         raise ValueError("热状态参数无效")
     t["iterations"]=int(t["iterations"])
     cfg["thermal"]=t
-    kind, table, digest = "", {}, ""
+    kind, table, digest, flags = "", {}, "", {}
     if spec["source"]=="csv":
-        kind,table = parse_table(spec.get("csv"),panels)
+        kind,table,flags = parse_table(spec.get("csv"),panels,include_flags=True)
         digest = hashlib.sha256(spec["csv"].encode()).hexdigest()
     elif "csv" in spec:
         raise ValueError("CSV 数据须明确选择 csv 来源")
@@ -189,7 +199,7 @@ def resolve(spec):
                 raise ValueError("无量纲形状面积积分须大于零")
     raw = json.dumps(cfg,sort_keys=True,ensure_ascii=False,allow_nan=False)
     cid=hashlib.sha256((raw+json.dumps(BOOK,sort_keys=True)).encode()).hexdigest()[:16]
-    return Scenario(cfg,code,cid,panels,bg,mean,factors,table,kind,digest)
+    return Scenario(cfg,code,cid,panels,bg,mean,factors,table,kind,digest,flags)
 
 
 @dataclass(frozen=True)
@@ -204,6 +214,7 @@ class Scenario:
     table: dict
     kind: str
     digest: str
+    flags: dict
 
     @property
     def check(self):
@@ -224,7 +235,21 @@ class Scenario:
                     unit="kW/m2",basis="incident",version=VERSION,factors=self.factors,
                     source=self.cfg["source"],table_type=self.kind,sha256=self.digest,notice=NOTE,
                     domain=dict(u=[0,1],panel=list(ALL),state=self.cfg["thermal"]),
-                    temperature_proxy="mean of panel inlet and outlet",flow_basis="branch")
+                    temperature_proxy="mean of panel inlet and outlet",flow_basis="branch",
+                    interpolation="屏内分段线性" if self.table else "逐屏解析函数",
+                    unsupported=["tube","lateral","direction","history"],
+                    check=self.check, work=self.work, approved=False, approval="正式限值未就绪",
+                    protocol="incident-afd/2", signedBy=None, validUntil=None)
+
+    def forbidden(self, panel, u):
+        """Both endpoints flagged => whole segment. A lone vertex is a point."""
+        panel,u = np.broadcast_arrays(np.asarray(panel),np.asarray(u,float))
+        result = np.zeros(panel.shape, dtype=bool)
+        for name, flags in self.flags.items():
+            mask = panel == ALL.index(name)
+            x = np.asarray(self.table[name])[:,0]
+            result[mask] = np.interp(u[mask],x,flags) == 1.
+        return result
 
     def shape(self, panel, u):
         panel,u = np.broadcast_arrays(np.asarray(panel),np.asarray(u,float))
@@ -281,6 +306,8 @@ class Scenario:
                       area="receiver_surface",domain=self.info["domain"],dominant="research/"+self.modifier,
                       scope=self.panels,background=self.cfg["background"],scenario_id=self.id)
         try:
+            if any(x is not None for x in (tube, lateral, direction, history)):
+                raise ValueError("本版不支持管号、横向位置、盐流方向或历史状态维度")
             p = ALL.index(panel) if isinstance(panel,str) else np.asarray(panel)
             base = self.shape(p,u)
             if np.ndim(p)==0 and ALL[int(p)] not in self.panels:
@@ -296,7 +323,9 @@ class Scenario:
                 value=base*self.correction(temp,flow)[p]
         except ValueError as error:
             return dict(**result,valid=False,reason=str(error),limit=None)
-        return dict(**result,valid=True,limit=value,work=value*self.work,check=value*self.check)
+        blocked = self.forbidden(p,u)
+        return dict(**result,valid=True,limit=value,work=value*self.work,check=value*self.check,
+                    forbidden=blocked,zero_capacity=(value == 0) & ~blocked, approved=False)
 
     def grid(self, g, rec, temp=None, flow=None):
         return self.shape(g.panel,(g.cell_z-rec.bottom)/rec.height)*self.correction(temp,flow)[g.panel]
@@ -321,7 +350,7 @@ class Scenario:
                     check=(y*self.check).tolist())
 
 
-def metrics(q, limits, scenario):
+def metrics(q, limits, scenario, *, forbidden=None):
     q,limits=np.asarray(q,dtype=float),np.asarray(limits,dtype=float)
     if q.shape!=limits.shape or not q.size or not np.isfinite(q).all() or not np.isfinite(limits).all():
         raise ValueError("通量和限值形状、覆盖或数值错误")
@@ -330,18 +359,32 @@ def metrics(q, limits, scenario):
     ratio = np.divide(q,limits,where=limits>0,out=np.full(q.shape,np.nan))
     work = scenario.work*limits
     check = scenario.check*limits
+    blocked = np.zeros(q.shape,bool) if forbidden is None else np.broadcast_to(forbidden, q.shape)
+    if np.any(blocked & (limits != 0)):
+        raise ValueError("禁照标识与容量冲突")
     return dict(q=q,L=limits,work=work,check=check,afd_ratio=ratio,
+                raw_left=limits-q, afd_touch=q==limits, check_touch=q==check, work_touch=q==work,
+                zero_capacity=(limits==0)&~blocked, no_light=blocked,
                 work_ratio=ratio/scenario.work,check_ratio=ratio/scenario.check,
-                work_left=work-q,left=check-q,forbidden=(limits==0)&(q>0),
+                work_left=work-q,left=check-q,forbidden=blocked&(q>0),
                 work_over=q>work,check_over=q>check,afd_over=q>limits)
 
 
 def audit(q, limits, scenario, grid=None, sec=0.):
-    data = metrics(q,limits,scenario)
+    flags = None
+    if grid is not None and scenario.table:
+        if hasattr(grid, "u"):
+            height = grid.u
+        else:
+            step = grid.z[1] - grid.z[0]
+            height = (grid.cell_z - grid.z[0]+.5*step)/(step*len(grid.z))
+        flags = scenario.forbidden(grid.panel,height) & (np.asarray(limits) == 0.)
+    data = metrics(q,limits,scenario,forbidden=flags)
     result = dict(work_pass=not data["work_over"].any(),check_pass=not data["check_over"].any(),
                   afd_pass=not data["afd_over"].any(),forbidden=int(data["forbidden"].sum()),
-                  check_violations=int(data["check_over"].sum()), sec=float(sec))
-    for label in ("q","afd_ratio","work_ratio","check_ratio","work_left","left"):
+                  check_violations=int(data["check_over"].sum()), sec=float(sec),
+                  zero_incident=int((data["zero_capacity"] & (data["q"]>0)).sum()))
+    for label in ("q","afd_ratio","work_ratio","check_ratio","work_left","left","raw_left"):
         arr=data[label].ravel()
         if np.isnan(arr).all():
             result[label]=None

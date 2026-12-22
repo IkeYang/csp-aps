@@ -5,7 +5,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
 
 (async()=>{
  const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE_PATH,
-  args:['--use-angle=swiftshader','--enable-webgl','--enable-unsafe-swiftshader']});
+  args:process.env.HAMI_BROWSER_NATIVE?['--ignore-gpu-blocklist','--enable-gpu','--enable-webgl','--use-gl=angle','--use-angle=vulkan','--enable-features=Vulkan','--use-vulkan=native','--disable-vulkan-surface']:['--use-angle=swiftshader','--enable-webgl','--enable-unsafe-swiftshader']});
  const url=(process.env.HAMI_V5_URL||'http://localhost:8770/').replace(/\/$/,'')+'/',api=url+'api/v5';
  const get=async p=>{
   const r=await fetch(api+p);assert(r.ok,p+' '+r.status);return r.json()

@@ -21,7 +21,7 @@ from cspaps.hami_v3.common import csv_out, sha
 from cspaps.hami_v4.shots import frames
 from cspaps.hami_v4.spec import clean, read, write
 from cspaps.hami_v5 import catalog, film_dni
-from cspaps.hami_v5.studio import ASSETS, sample_settings
+from cspaps.hami_v5.studio import ASSETS, SAMPLE, sample_settings
 from cspaps.hami_v5.terrain import TERRAIN
 
 
@@ -30,7 +30,7 @@ def checked_status(folder):
     assert st["state"] == "complete" and st["id"] == folder.name
     assert st["terrainSha"] == st["settings"]["visual_terrain_sha"] == sha(TERRAIN)
     assert st["run"] == st["settings"]["id"] and st["sha"] == st["settings"]["sha"]
-    assert st["files"] and set(st["files"]) <= set(ASSETS)
+    assert st["files"] and all(name in ASSETS or SAMPLE.fullmatch(name) for name in st["files"])
     for name, expected in st["files"].items():
         assert not (folder / name).is_symlink() and sha(folder / name) == expected, name
     return st

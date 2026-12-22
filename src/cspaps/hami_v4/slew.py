@@ -18,7 +18,7 @@ from ..hami_v3.common import NOTE, csv_out, heat, incident
 from .archive import base_scene, control, folder_for, new_id, publish, safe_id, tables
 from .dispatch import trace_point
 from .exchange import decoded, encoded, load_scene
-from .field import Control, project, supports
+from .field import Control, delta_indices, project, supports
 from .inventory import inventories, tail_check
 from .physics import environment, simulate
 from .plans import beams
@@ -198,21 +198,26 @@ def motion_bank(scene, bank, ids, members, notify, *, export=True):
         )
     )
     times = times[times <= bank.cfg["tail"]]
-    panel = np.concatenate([g.panel for g in s.grids])
+    grids = (*s.grids, bank.witness)
+    panel = np.concatenate([g.panel for g in grids])
     shape = np.concatenate(
         [bank.sc.shape(g.panel, (g.cell_z - rec.bottom) / rec.height) for g in s.grids]
+        + [bank.sc.shape(bank.witness.panel, bank.witness.u)]
     )
     size = len(s.grids[0].panel)
     estimate = len(times) * len(panel) * 8 / 2**30
     ensure_capacity(OUT, 3.0 + estimate * 1.8)
-    old = beams(s, plan.pose)
+    old = beams(s, plan.pose, on=plan.on)
     on = np.flatnonzero(plan.on)
-    basis = np.concatenate(plan.q)
+    basis = np.concatenate([*plan.q, incident(old, bank.witness, plan.on)])
     notify(f"全场光斑 · {len(members)} 面改瞄 / {len(times)} 个轨迹与天气时刻")
-    base = np.stack([basis - project(old, on, 1 - light, s.grids) for light in bank.sky.trans])
-    fixed = np.stack(
-        [q - project(old, members, light, s.grids) for q, light in zip(base, bank.sky.trans, strict=True)]
-    )
+    base = np.stack([basis - project(old, on, 1 - light, grids) for light in bank.sky.trans])
+    joint = old.visibility is not None
+    if not joint:
+        fixed = np.stack(
+            [q - project(old, members, light, grids) for q, light in zip(base, bank.sky.trans, strict=True)]
+        )
+    endpoint_beam = beams(s, target, on=plan.on) if joint else None
     q = np.empty((len(times), len(panel)))
     actions = list(bank.actions)
     photos = {i: (0, bank.display[i]) for i in range(len(actions))}
@@ -237,15 +242,23 @@ def motion_bank(scene, bank, ids, members, notify, *, export=True):
             endpoint = target if u else plan.pose
             delta_end = max(delta_end, float(np.abs(a - endpoint[members]).max()))
             a = endpoint[members]
-        v = beams_at(s.model.case, xyz, a[:, 0], a[:, 1], s.vector, s.dni)
         k, f = bank.sky.interval(t)
         k = int(k)
-        light = bank.sky.at(t)[members]
-        q[i] = (
-            (1 - f) * fixed[k]
-            + f * fixed[k + 1]
-            + np.concatenate([incident(v, g, light) for g in s.grids])
-        )
+        light = bank.sky.at(t)
+        if joint:
+            # The fixed-background shortcut only holds for legacy unoccluded optics.
+            pose = plan.pose.copy()
+            pose[members] = a
+            v = old if u == 0 else endpoint_beam if u == 1 else beams(s, pose, on=plan.on)
+            remove, add = delta_indices(old, v, plan.on, plan.on, plan.pose, pose)
+            q[i] = ((1 - f) * base[k] + f * base[k + 1]
+                    - project(old, remove, light, grids) + project(v, add, light, grids))
+            if bank.sc.table:
+                q[i, -len(bank.witness.panel):] = incident(v, bank.witness, light * plan.on)
+        else:
+            v = beams_at(s.model.case, xyz, a[:, 0], a[:, 1], s.vector, s.dni)
+            q[i] = ((1 - f) * fixed[k] + f * fixed[k + 1]
+                    + np.concatenate([incident(v, g, light[members]) for g in grids]))
         if u in (0.0, 1.0):
             expected = (1 - f) * bank.display[actions_at[u], k] + f * bank.display[actions_at[u], k + 1]
             require(np.max(np.abs(q[i, :size] - expected)) < 1e-7, "端点热图与主事件不一致")
@@ -271,7 +284,7 @@ def motion_bank(scene, bank, ids, members, notify, *, export=True):
                         angular_accel_deg_s2=theta[j] * 60 * u * (1 - u) * (1 - 2 * u) / duration**2,
                     )
                 )
-            max_angle = max(max_angle, float(np.max(np.abs(a[:, 0] - plan.pose[members, 0]))))
+            max_angle = max(max_angle, float(np.max(np.abs((a[:, 0] - plan.pose[members, 0] + 180) % 360 - 180))))
         if export and t % dt == 0 and u not in actions_at:
             # Each intermediate pose occurs during both the outward and return movements.
             # Keep all touched weather knots, including the endpoint after each bracket.
@@ -279,6 +292,7 @@ def motion_bank(scene, bank, ids, members, notify, *, export=True):
             lo, hi = bank.sky.interval(np.array(when))[0]
             photo = np.stack(
                 [
+                    incident(v, s.grids[0], plan.on * bank.sky.trans[j]) if joint else
                     fixed[j, :size] + incident(v, s.grids[0], bank.sky.trans[j, members])
                     for j in range(lo, hi + 2)
                 ]

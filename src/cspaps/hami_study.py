@@ -121,14 +121,8 @@ def setpoint_options(base, previous, trans, step):
 
 
 def operating_metric(model, q, target, base, aim):
-    """MW-equivalent merit used only for ranking feasible candidates."""
-    heat = panel_heat(q, model.grid)
-    power = heat.sum()
-    local = q[model.grid.panel == target]
-    cv = local.std() / max(1., local.mean())
-    mismatch = abs(np.diff(heat[PATH_INDEX].sum(axis=1))[0])
-    distance = np.hypot(aim[1] - base[1], model.rec.radius * np.radians(aim[0] - base[0]))
-    return power - .02 * heat[target] * cv - .005 * mismatch - .01 * distance
+    """Rank feasible Hami candidates only by total absorbed optical MW."""
+    return float(panel_heat(q, model.grid).sum())
 
 
 def choose_setpoint(model, full, candidates, target, base, vector, dni, flows, transient):
@@ -279,8 +273,8 @@ def static_aps(model, start, dni):
         q, active = model.operate(b, maps)
         report = report_q(q, model)
         cv = float(q.std() / q.mean())
-        objective = report["absorbed_mw"] * (1 - .02 * cv) - .003 * abs(
-            report["path_a_outlet_c"] - report["path_b_outlet_c"])
+        # The legacy CV column remains a diagnostic, never a ranking term.
+        objective = report["absorbed_mw"]
         trials.append(dict(pattern=name, **report, cv=cv, objective_mw=objective,
                            defocused=int((~active).sum()), raw_ratio=max_afd_ratio(maps.sum(axis=0), model.grid)))
     feasible = [i for i, r in enumerate(trials) if r["joint_pass"]]

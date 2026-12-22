@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import csv
 import math
+import os
+from pathlib import Path
 from functools import lru_cache
 
 from ..hami_v4.spec import ROOT, digest, normalize, read
 from .afd import CONDITIONS, MODIFIERS, PROFILES
 
-HOME = ROOT / "results/hami_v5/prebuilt/examples"
+HOME = (Path(os.environ["HAMI_V5_SYNTHETIC"])/"examples" if os.getenv("HAMI_V5_SYNTHETIC")
+        else ROOT / "results/hami_v5/prebuilt/examples")
 # One common anchor belongs to both groups.
 WEATHER = ["SIM-" + w.upper() for _, w, _, _ in CONDITIONS]
 LIMITS = ["SIM-FIXED", "SIM-BREAK", "SIM-LOWER", "SIM-UPPER", "SIM-ENDS", "SIM-CENTER"]

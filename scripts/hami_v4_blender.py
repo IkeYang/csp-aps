@@ -37,6 +37,8 @@ from build_hami_blender_scene import (
 from hami_v4.exchange import decoded, load_scene
 from hami_v4.resources import ensure_capacity, limit
 from hami_v5.replay import read_capture
+from hami_v5 import assets, photography
+import hami_blender_assembly as fittings
 
 TAU = math.tau
 
@@ -47,7 +49,7 @@ def vertices(ids, normal, xyz):
     u[np.linalg.norm(u, axis=1) < 1.0e-6] = [1.0, 0.0, 0.0]
     u = unit(u)
     v = np.cross(a, u)
-    r = math.sqrt(2 * 48.5 / (5 * math.sin(TAU / 5)))
+    r = assets.RADIUS
     angle = np.radians(np.arange(5) * 72 + 18)
     return xyz[ids, None, :] + r * (
         np.cos(angle)[None, :, None] * u[:, None, :] + np.sin(angle)[None, :, None] * v[:, None, :]
@@ -144,8 +146,8 @@ def sky(sc, scene, synthetic_ridges=True, live_rows=None):
     az = x * TAU / w
     el = (y / h - 0.5) * math.pi
     up = np.sin(el)
-    high = np.array([0.042, 0.174, 0.50])
-    horizon = np.array([0.95, 1.06, 1.17])
+    high = np.array([0.135, 0.289, 0.521])
+    horizon = np.array([0.92, 0.903, 0.897])
     rgb = high + (horizon - high) * (1 - np.clip(up, 0, 1)[..., None]) ** 3.8
     cloud = np.zeros_like(up)
     for k in range(7):
@@ -175,12 +177,14 @@ def sky(sc, scene, synthetic_ridges=True, live_rows=None):
     )
     env.image = packed("天幕 · 程序化环境映射", rgb)
     tree.links.new(env.outputs[0], bg.inputs[0])
-    bg.inputs[1].default_value = 0.90
+    bg.inputs[1].default_value = 1.04 if sc.get("aps_presentation") == "v5" else .90
     coll = collection(sc, "01  /  天光与远山")
     sun = obj(coll, "太阳 · 采样几何" if live_rows else "太阳 · 冻结事件几何", bpy.data.lights.new("太阳", "SUN"))
     sun.data.energy = 4.3 * scene.data["cfg"]["dni"] / 800.0
     sun.data.color = (1.0, 0.886, 0.735)
     sun.data.angle = 0.0105
+    if sc.get("aps_presentation") == "v5":
+        sun.visible_glossy = False
     look_at(sun, scene.sun * 5000, (0, 0, 0))
     if live_rows:
         last = None
@@ -194,7 +198,7 @@ def sky(sc, scene, synthetic_ridges=True, live_rows=None):
             sun.keyframe_insert("location", frame=i)
             sun.keyframe_insert("rotation_euler", frame=i)
             sun.data.keyframe_insert("energy", frame=i)
-    sc.world.cycles.sampling_method = "NONE"
+    sc.world.cycles.sampling_method = "AUTOMATIC" if sc.get("aps_presentation") == "v5" else "NONE"
     if not synthetic_ridges:
         return
     for m in range(4):
@@ -405,7 +409,7 @@ def surface(sc, scene, rows, keys, indices, dem=None):
             j = int(np.clip(np.searchsorted(scene.knots, t, side="right") - 1, 0, len(scene.knots) - 2))
             u = np.clip((t - scene.knots[j]) / (scene.knots[j + 1] - scene.knots[j]), 0.0, 1.0)
             trans = shadows[j] * (1 - u) + shadows[j + 1] * u
-        tiles.put(i, (0.16 + 0.84 * trans[..., None]) * [0.37, 0.263, 0.165])
+        tiles.put(i, (0.287 + 0.713 * trans[..., None]) * [0.414, 0.315, 0.211])
     mat = alloy("戈壁 / 云影透射率", (0.42, 0.27, 0.15), 0.0, 1.0, 0.0)
     tree = mat.node_tree
     col = tiles.connect(tree, indices, "逐时刻地表衰减", nearest=False)
@@ -435,7 +439,31 @@ def surface(sc, scene, rows, keys, indices, dem=None):
         grain.inputs[0].default_value = .61
         tree.links.new(broad.outputs["Fac"], grain.inputs[1])
         tree.links.new(noise.outputs["Fac"], grain.inputs[2])
-        tree.links.new(grain.outputs[0], mix.inputs[2])
+        stone = tree.nodes.new("ShaderNodeTexNoise")
+        stone.inputs["Scale"].default_value = 13.
+        stone.inputs["Detail"].default_value = 3.
+        tree.links.new(coords.outputs["Position"], stone.inputs["Vector"])
+        detail = tree.nodes.new("ShaderNodeMixRGB")
+        detail.blend_type = "OVERLAY"
+        detail.inputs[0].default_value = .83
+        tree.links.new(grain.outputs[0],detail.inputs[1])
+        tree.links.new(stone.outputs["Fac"],detail.inputs[2])
+        # Object-space grain stays fixed during motion. Sun, cloud factor and
+        # the unlit engineering overlays remain independent of this material.
+        grit=tree.nodes.new("ShaderNodeValToRGB")
+        grit.color_ramp.elements[0].position=.23
+        grit.color_ramp.elements[0].color=(.29,.27,.25,1)
+        grit.color_ramp.elements[1].position=.76
+        grit.color_ramp.elements[1].color=(.92,.94,.97,1)
+        mid=grit.color_ramp.elements.new(.47)
+        mid.color=(.54,.53,.51,1)
+        tree.links.new(detail.outputs[0],grit.inputs["Fac"])
+        tree.links.new(grit.outputs["Color"],mix.inputs[2])
+        bump=tree.nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value=.44
+        bump.inputs["Distance"].default_value=.028
+        tree.links.new(stone.outputs["Fac"],bump.inputs["Height"])
+        tree.links.new(bump.outputs["Normal"],bsdf.inputs["Normal"])
         camera = tree.nodes.new("ShaderNodeCameraData")
         haze = tree.nodes.new("ShaderNodeMapRange")
         haze.interpolation_type = "SMOOTHERSTEP"
@@ -465,7 +493,8 @@ def surface(sc, scene, rows, keys, indices, dem=None):
     V = np.c_[X.ravel(), Y.ravel(), Z.ravel()]
     stride = len(coords)
     idx = np.arange(len(V)).reshape(stride, stride)[:-1, :-1].ravel()
-    faces = np.array([idx, idx + 1, idx + stride + 1, idx + stride]).T
+    faces = np.vstack([np.column_stack([idx,idx+1,idx+stride+1]),
+                       np.column_stack([idx,idx+stride+1,idx+stride])])
     uv = ((V[faces, :2] + 5600) / 11200 * (w - 1) + 0.5) / w
     mesh(coll, "基于镜面支点高程的地形", V.tolist(), faces.tolist(), mat, uv)
     if dem is None:
@@ -478,28 +507,12 @@ def surface(sc, scene, rows, keys, indices, dem=None):
             sand,
         )
     pad = alloy("混凝土地坪", (0.32, 0.33, 0.32), 0.0, 0.9)
-    cylinder(coll, "塔基坪", 63, -3, 0.46, pad, sides=100)
-    for r in (19.8, 61.75):
+    pad_radius = assets.tower_envelope()["basePad"]
+    cylinder(coll, "塔基坪 · 示意", pad_radius, -3, 0.46, pad, sides=100)
+    for r in (19.8, pad_radius - .25):
         ring(coll, "场坪边界", r, 0.51, 0.21, pad)
     for a in range(0, 360, 45):
-        tube(coll, "地坪接缝", [polar(a, 15, 0.47), polar(a, 60, 0.47)], 0.043, pad)
-
-
-def posts(coll, xyz, mat):
-    k = 6
-    a = np.linspace(0, TAU, k, endpoint=False)
-
-    def ring(r, z):
-        return np.c_[np.sin(a) * r, np.cos(a) * r, np.full(k, z)]
-
-    points = np.vstack([ring(0.49, -5.24), ring(0.48, -4.04), ring(0.22, -4.02), ring(0.18, -0.21)])
-    vertices = (xyz[:, None, :] + points[None, :, :]).reshape(-1, 3)
-    idx = np.arange(k)
-    j = (idx + 1) % k
-    face = np.stack([idx, idx + k, j + k, j], axis=-1)
-    f = np.vstack([face, face + k, face + 2 * k])
-    faces = (f[None, :, :] + np.arange(len(xyz))[:, None, None] * k * 4).reshape(-1, 4)
-    mesh(coll, "立柱与驱动座 · 高度示意", vertices.tolist(), faces.tolist(), mat)
+        tube(coll, "地坪接缝", [polar(a, 15, 0.47), polar(a, pad_radius - .25, 0.47)], 0.043, pad)
 
 
 def field(sc, scene, rows, keys, indices, geometry):
@@ -516,25 +529,24 @@ def field(sc, scene, rows, keys, indices, geometry):
         f = scene.frame(row["branch"], row["sim_s"])
         strength = f["tau"][:, None]
         tint = np.zeros((w * h, 3), np.float32)
-        tint[:n] = np.array([0.50, 0.79, 1.0]) * (0.084 + 0.916 * strength)
-        tint[:n][~f["mask"]] = [0.055, 0.071, 0.089]
+        tint[:n] = np.array([.723, .777, .793]) * (.36 + .64 * strength)
+        tint[:n][~f["mask"]] *= .83
         tiles.put(ix, tint.reshape(h, w, 3))
-    mat = alloy("镜面 / 逐镜照度与投撤", (0.55, 0.65, 0.79), 0.89, 0.081, 0.0)
+    mat = alloy("镜面 / 逐镜照度与投撤", (0.55, 0.65, 0.79), 0.94, 0.072, 0.0)
     tree = mat.node_tree
     col = tiles.connect(tree, indices, "逐镜透过率 · 停投分开编码")
     p = tree.nodes.get("Principled BSDF")
     tree.links.new(col, p.inputs["Base Color"])
-    tree.links.new(col, p.inputs["Emission Color"])
-    p.inputs["Emission Strength"].default_value = 0.095
+    p.inputs["Emission Strength"].default_value = 0.
     # The opaque backplate keeps mirrors visible when viewed from behind.
     side = tree.nodes.new("ShaderNodeNewGeometry")
     side.location = (-650, -330)
     back = tree.nodes.new("ShaderNodeBsdfPrincipled")
-    back.inputs["Base Color"].default_value = (0.135, 0.19, 0.28, 1.0)
+    back.inputs["Base Color"].default_value = (0.135, 0.175, 0.19, 1.0)
     back.inputs["Metallic"].default_value = 0.65
     back.inputs["Roughness"].default_value = 0.38
     back.inputs["Emission Color"].default_value = (0.094, 0.135, 0.18, 1.0)
-    back.inputs["Emission Strength"].default_value = 0.48
+    back.inputs["Emission Strength"].default_value = 0.
     back.location = (0, -280)
     mix = tree.nodes.new("ShaderNodeMixShader")
     mix.location = (350, 120)
@@ -542,9 +554,10 @@ def field(sc, scene, rows, keys, indices, geometry):
     tree.links.new(p.outputs[0], mix.inputs[1])
     tree.links.new(back.outputs[0], mix.inputs[2])
     tree.links.new(mix.outputs[0], tree.nodes.get("Material Output").inputs["Surface"])
-    posts(coll, scene.xyz, alloy("立柱 · 哑光不锈钢", (0.23, 0.252, 0.28), 0.41, 0.4))
-    rim = alloy("镜面背架与边框", (0.33, 0.398, 0.462), 0.63, 0.32, 0.21)
-    seams = alloy("示意分片 · 耐候胶缝", (0.032, 0.053, 0.068), 0.39, 0.41, 0.01)
+    materials = fittings.palette(mat)
+    index = np.arange(n)
+    uv_all = np.column_stack(((index%w+.5)/w,(index//w+.5)/h))
+    levels = fittings.assembly(sc,coll,scene,rows,geometry,sc.render.resolution_x,materials,uv_all)
     states = sorted(set(r["action"] for r in rows))
     for j, panel in enumerate(scene.data["panels"]):
         take = np.flatnonzero(scene.sector == j)
@@ -567,100 +580,9 @@ def field(sc, scene, rows, keys, indices, geometry):
         obj3d.data.attributes.new(name="mirror_id", type="INT", domain="FACE").data.foreach_set(
             "value", np.array(scene.data["ids"], np.int32)[take]
         )
-        # Rigid five-sided support frame only in the two low-altitude shots.
-        xy = scene.xyz[take, :2]
-        near = take[
-            ((np.abs(xy[:, 0] + 95) < 95) & (xy[:, 1] < -123) & (xy[:, 1] > -495))
-            | ((np.abs(xy[:, 0] - 85) < 125) & (np.abs(xy[:, 1] - 239) < 148))
-        ]
-
-        def bracket(state):
-            normal = geometry[state][0]
-            apex = vertices(near, normal, scene.xyz) - 0.044 * normal[near, None, :]
-            root = scene.xyz[near, None, :] - 0.22 * normal[near, None, :]
-            axis = unit(apex - root)
-            perp = np.cross(axis, normal[near, None, :])
-            edge = np.stack(
-                [
-                    apex,
-                    np.roll(apex, 1, axis=1),
-                    np.roll(apex - 0.105 * axis, 1, axis=1),
-                    apex - 0.105 * axis,
-                ],
-                axis=2,
-            )
-            brace = np.stack(
-                [root + 0.044 * perp, root - 0.044 * perp, apex - 0.044 * perp, apex + 0.044 * perp],
-                axis=2,
-            )
-            wall = np.stack(
-                [
-                    apex,
-                    np.roll(apex, 1, axis=1),
-                    np.roll(apex, 1, axis=1) + 0.047 * normal[near, None, :],
-                    apex + 0.047 * normal[near, None, :],
-                ],
-                axis=2,
-            )
-            return np.concatenate([edge, brace, wall], axis=1).reshape(-1, 3)
-
-        def facets(state):
-            # Ten triangular subdivisions around one small central pane. This
-            # is a visual approximation; the optical model retains the same
-            # aperture and one solved normal per heliostat.
-            normal = geometry[state][0]
-            tip = vertices(near, normal, scene.xyz) + 0.006 * normal[near, None, :]
-            hub = scene.xyz[near, None, :] + 0.006 * normal[near, None, :]
-            mid = 0.5 * (tip + np.roll(tip, 1, axis=1))
-            inner = 0.116 * tip + 0.884 * hub
-            p = np.concatenate([tip, mid, inner, tip], axis=1)
-            q = np.concatenate(
-                [inner, hub + 0.116 * (mid - hub), np.roll(inner, 1, axis=1), np.roll(tip, 1, axis=1)],
-                axis=1,
-            )
-            perp = np.cross(unit(q - p), normal[near, None, :])
-            perp *= np.repeat(np.array([0.012, 0.011, 0.014, 0.028]), 5)[None, :, None]
-            return np.stack([p + perp, p - perp, q - perp, q + perp], axis=2).reshape(-1, 3)
-
-        for model, mat_frame, name in (
-            [(bracket, rim, "近场背架 · "), (facets, seams, "近场分片 · ")] if len(near) else []
-        ):
-            v = model(first)
-            support = mesh(
-                coll, name + panel, v.tolist(), np.arange(len(v)).reshape(-1, 4).tolist(), mat_frame
-            )
-            for state in states[1:]:
-                other = model(state)
-                if np.allclose(v, other, rtol=0, atol=1.0e-7):
-                    continue
-                if support.data.shape_keys is None:
-                    support.shape_key_add(name="基准", from_mix=False)
-                pose = support.shape_key_add(name="动作 " + str(state), from_mix=False)
-                pose.data.foreach_set("co", other.astype(np.float32).ravel())
-                last = None
-                for index, row in enumerate(rows, 1):
-                    active = row["action"] == state
-                    if active != last:
-                        pose.value = float(active)
-                        pose.keyframe_insert("value", frame=index)
-                        last = active
-        # Only the sectors that actually differ acquire shape keys.
-        if len(states) > 1:
-            for state in states[1:]:
-                v = vertices(take, geometry[state][0], scene.xyz)
-                if np.allclose(v, verts, rtol=0, atol=1.0e-7):
-                    continue
-                if obj3d.data.shape_keys is None:
-                    obj3d.shape_key_add(name="基准", from_mix=False)
-                shape = obj3d.shape_key_add(name="动作 " + str(state), from_mix=False)
-                shape.data.foreach_set("co", v.astype(np.float32).ravel())
-                last = None
-                for index, row in enumerate(rows, 1):
-                    active = row["action"] == state
-                    if active != last:
-                        shape.value = float(active)
-                        shape.keyframe_insert("value", frame=index)
-                        last = active
+        obj3d.data.materials.append(materials[5])
+        obj3d.data.polygons.foreach_set("material_index",(levels[take]==2).astype(np.int32))
+        fittings.states_on_object(obj3d,states,rows,lambda a: vertices(take,geometry[a][0],scene.xyz),verts)
 
 
 def tower(sc, scene, rows, keys, indices):
@@ -671,29 +593,21 @@ def tower(sc, scene, rows, keys, indices):
     R = rec["radius"]
     carbon = alloy("耐候钢", (0.064, 0.091, 0.119), 0.48, 0.33)
     steel = alloy("平台钢梁", (0.231, 0.293, 0.341), 0.58, 0.338)
-    rail = alloy("镀锌扶栏", (0.62, 0.64, 0.59), 0.31, 0.37)
+    rail = alloy("镀锌扶栏", (0.64, 0.64, 0.61), 0.31, 0.37, 0.)
+    warm = alloy("示意防护栏", (0.78, 0.363, 0.042), 0.27, 0.36, 0.)
+    wrap = alloy("集箱保温包覆", (.561,.593,.596), .61, .289, 0.)
     white = alloy("混凝土塔壁", (0.62, 0.64, 0.612), 0.02, 0.68)
     grey = alloy("检修平台", (0.38, 0.41, 0.42), 0.28, 0.65)
     stripe = alloy("警示橙", (0.88, 0.16, 0.023), 0.21, 0.38)
     light = emission("航标", (0.98, 0.082, 0.021), 3.7)
-    for r, z, t, m, r2 in [
-        (19, 0.4, 2, grey, 18),
-        (15.6, 2.0, 5.0, white, 14.0),
-        (13.6, 5.0, 167.5, white, 7.54),
-        (7.53, 167.5, 176.8, white, 8.35),
-        (8.35, 176.8, 184.6, steel, 10.05),
-        (9.89, 184.6, 189.5, carbon, 8.92),
-        (8.91, 189.5, low - 0.6, steel, 7.95),
-        (7.53, low - 0.6, low, carbon, 7.51),
-        (7.17, high, high + 0.36, carbon, 7.51),
-        (7.5, high + 0.37, high + 2.55, steel, 8.44),
-        (8.28, high + 2.5, high + 7, carbon, 7.45),
-        (7.55, high + 7, high + 7.82, grey, 6.45),
-        (5.73, high + 7.82, high + 10.91, white, 5.6),
-        (5.7, high + 10.91, high + 11.48, steel, 5.85),
-        (5.7, high + 11.48, high + 12.1, grey, 4.2),
-    ]:
-        cylinder(coll, "塔组 · " + str(z), r, z, t, m, r2, 96)
+    assembly = assets.tower_envelope()
+    materials = {"grey": grey, "white": white, "steel": steel, "carbon": carbon}
+    extra = max(.08, .5 * (assets.manifest()["receiver"]["structureHeightM"] - rec["height"]))
+    for offset, group in ((0., "shaft"), (high, "crown")):
+        for r, z, t, name, r2 in assembly[group]:
+            cylinder(coll, "塔组 · " + str(z + offset), r, z + offset, t + offset, materials[name], r2, 96)
+    cylinder(coll, "集箱下支座", 8.91, 189.5, low - extra, steel, R + .52, 96)
+    cylinder(coll, "集箱上支座", R + .52, high + extra, high + 2.55, steel, 8.44, 96)
     for j in range(1, 32):
         z = 5 + (167.5 - 5) * j / 32.0
         ring(coll, "施工接缝", 13.605 + (7.54 - 13.6) * j / 32.0, z, 0.029, grey)
@@ -707,34 +621,28 @@ def tower(sc, scene, rows, keys, indices):
             0.15,
             steel,
         )
-    for z, r in [
-        (8, 14.4),
-        (167, 8.52),
-        (176.8, 9.23),
-        (184.6, 10.55),
-        (189.45, 10.38),
-        (high + 2.4, 9.43),
-        (high + 7.18, 8.5),
-        (high + 11.27, 6.48),
-    ]:
+    levels = assembly["platforms"] + [[high + z, r] for z, r in assembly["upperPlatforms"]]
+    for z, r in levels:
         cylinder(coll, "检修平台", r, z, z + 0.28, steel, sides=96)
         ring(coll, "平台端部", r, z + 0.26, 0.068, rail)
         for h in (0.64, 1.31):
-            ring(coll, "环形栏杆", r - 0.05, z + h, 0.028, rail)
+            ring(coll, "环形栏杆", r - 0.05, z + h, 0.037, warm)
         for a in range(0, 360, 10):
             tube(
                 coll,
                 "栏杆立柱",
                 [polar(a, r - 0.04, z + 0.22), polar(a, r - 0.04, z + 1.33)],
                 0.036,
-                rail,
+                warm,
             )
             tube(coll, "斜撑", [polar(a, r - 1.32, z - 1.23), polar(a, r - 0.16, z)], 0.057, steel)
     for a in np.arange(0, 360, 11.25):
         tube(coll, "端部构架", [polar(a, 10.01, 184.8), polar(a + 5, 9.11, 189.35)], 0.083, rail)
         tube(coll, "端部构架", [polar(a, 8.32, high + 2.71), polar(a + 5, 7.6, high + 7.0)], 0.084, steel)
         tube(coll, "保温分区", [polar(a, 8.25, high + 2.82), polar(a, 7.55, high + 7.0)], 0.051, grey)
-        tube(coll, "底部环管", [polar(a, 7.6, low - 0.02), polar(a, 8.25, low - 1.2)], 0.092, carbon)
+        # Ribbed skirts and bracing terminate at the header, outside the hot surface.
+        tube(coll, "下支座肋板", [polar(a, 9.01, 189.68), polar(a, R+.61, low-extra)], .074, rail)
+        tube(coll, "上支座肋板", [polar(a, R+.60, high+extra), polar(a, 8.53, high+2.44)], .074, rail)
     for a in range(0, 360, 90):
         for j in range(5):
             tube(
@@ -745,39 +653,65 @@ def tower(sc, scene, rows, keys, indices):
                 rail if j % 2 == 0 else stripe,
             )
         tube(coll, "示意航标", [polar(a, 8.5, high + 16.9), polar(a, 8.5, high + 17.33)], 0.146, light)
-    for side in (-1, 1):
-        for j in (0, 1):
-            t = cylinder(coll, "罐体 · 示意", 10, 0.45, 10.9, grey, sides=48)
-            t.location = (34 * side, 13 * (2 * j - 1), 0)
-            t = cylinder(coll, "罐顶", 10.12, 10.9, 12.3, steel, 8.0, 48)
-            t.location = (34 * side, 13 * (2 * j - 1), 0)
+    # The design envelope is 18.690 m, the active height only 15.69 m.
+    # Housings and contact details are illustrative, never countable tubes.
+    for z,sign in ((low,-1),(high,1)):
+        lo,hi=sorted([z,z+sign*extra])
+        cylinder(coll,"集箱保温 · 结构段",R+.39,lo,hi,wrap,sides=128)
+        for k in (0.,.28,.92):
+            ring(coll,"集箱紧固箍",R+.405,z+sign*(.063+k*extra),.047,steel)
+        for k in range(16):
+            a=k*22.5
+            tube(coll,"包覆接缝 · 示意",[polar(a,R+.404,lo),polar(a,R+.404,hi)],.024,carbon)
+            tube(coll,"端口支承 · 示意",[polar(a+11.25,R+.18,z+sign*.16),
+                 polar(a+11.25,R+.44,z+sign*.51),polar(a+11.25,R+.72,z+sign*1.04),
+                 polar(a+11.25,R+.72,z+sign*1.47)],.103,steel)
+            tube(coll,"管夹 · 示意",[polar(a+11.25,R+.72,z+sign*1.16),
+                                      polar(a+11.25,R+.72,z+sign*1.26)],.142,rail)
     # The 16 UV strips follow north-clockwise screen order. Heights increase
     # upward; no image reader with a top-left origin is involved.
     nz, na = scene.data["grid"]
     tiles = Tiles(na, nz, len(keys))
     lookup = {(v["action"], v["phase"]): v for v in rows}
-    lut = np.array(
-        [
-            [0, 9, 28, 53],
-            [0.2, 22, 82, 150],
-            [0.39, 25, 182, 201],
-            [0.58, 255, 213, 101],
-            [0.76, 255, 113, 42],
-            [0.91, 241, 61, 61],
-            [1, 255, 232, 225],
-        ]
-    )
+    palette=json.loads((ROOT/"src/cspaps/data/twin5/scales.json").read_text())
+    lut=np.asarray(palette["ramps"]["fd"])
+    lo,hi=palette["scales"]["fd"]
     for i, k in enumerate(keys):
         row = lookup[k]
         fd = scene.frame(row["branch"], row["sim_s"])["fd"]
         colors = (
-            np.stack([np.interp(fd / 1100.0, lut[:, 0], lut[:, j]) for j in (1, 2, 3)], axis=2) / 255.0
+            np.stack([np.interp((fd-lo)/(hi-lo), lut[:, 0], lut[:, j]) for j in (1, 2, 3)], axis=2) / 255.0
         )
         tiles.put(i, color_linear(colors))
-    mat = emission("入射 FD / 0–1100 kW·m⁻²", (0.54, 0.31, 0.06), 1.85)
+    mat = emission(f"入射 FD / {lo}–{hi} kW·m⁻² · 只供编辑预览", (0.54, 0.31, 0.06), 1.)
     tree = mat.node_tree
     col = tiles.connect(tree, indices, "16 屏 FD · 北起顺时针，底部起算")
     tree.links.new(col, tree.nodes.get("Emission").inputs[0])
+    # Preserve the editable nearest-cell data atlas, but the V5 beauty render
+    # uses physical graphite. Quantitative colour is applied after tone mapping.
+    if sc.get("aps_presentation") == "v5":
+        mat = alloy("受热面 · 石墨管排示意",(.028,.039,.047),.16,.532,0.)
+        tree=mat.node_tree
+        coords=tree.nodes.new("ShaderNodeTexCoord")
+        size=tree.nodes.new("ShaderNodeVectorMath")
+        size.operation="MULTIPLY"
+        size.inputs[1].default_value=(17.,17.,.019)
+        tree.links.new(coords.outputs["Object"],size.inputs[0])
+        grain=tree.nodes.new("ShaderNodeTexNoise")
+        grain.inputs["Scale"].default_value=1.
+        grain.inputs["Detail"].default_value=1.3
+        tree.links.new(size.outputs[0],grain.inputs[0])
+        tint=tree.nodes.new("ShaderNodeMixRGB")
+        tint.inputs[1].default_value=(.018,.025,.033,1.)
+        tint.inputs[2].default_value=(.072,.084,.099,1.)
+        tree.links.new(grain.outputs["Fac"],tint.inputs[0])
+        graphite=tree.nodes.get("Principled BSDF")
+        tree.links.new(tint.outputs[0],graphite.inputs["Base Color"])
+        relief=tree.nodes.new("ShaderNodeBump")
+        relief.inputs["Distance"].default_value=.009
+        relief.inputs["Strength"].default_value=.29
+        tree.links.new(grain.outputs["Fac"],relief.inputs["Height"])
+        tree.links.new(relief.outputs[0],graphite.inputs["Normal"])
     records = [scene.frame(r["branch"], r["sim_s"])["record"] for r in rows]
     for j, p in enumerate(scene.data["panels"]):
         a = j * 22.5
@@ -800,15 +734,8 @@ def tower(sc, scene, rows, keys, indices):
         ob["path"] = path
         ob["order"] = position + 1
         tube(coll, "屏缝 · " + p, [polar(a, R + 0.043, low), polar(a, R + 0.043, high)], 0.061, carbon)
-        # Fine engraved lines are illustrative and carry no hydraulic meaning.
-        for b in np.linspace(a, a + 22.5, 37)[1:-1]:
-            tube(
-                coll,
-                "管束竖纹 · 示意",
-                [polar(b, R + 0.003, low), polar(b, R + 0.003, high)],
-                0.0052,
-                carbon,
-            )
+        ob.pass_index=1
+        ob["presentation"]="受热段 15.69 m · 结构另计 · 管排示意，管数和方向待核"
         last = None
         for t, r in enumerate(records, 1):
             temp = r["temp"][branch]
@@ -826,71 +753,129 @@ def tower(sc, scene, rows, keys, indices):
             last = fields
 
 
-def rays(sc, scene, rows, geometry, v5=False):
-    # Discrete, sampled paths. Emission strength scales with the same weather
-    # clock as the thermal run and becomes exactly zero for a parked mirror.
-    coll = collection(sc, "05  /  反射路径抽样")
-    focus = rows[0]["focus"]
-    rng = np.random.default_rng(751)
-    initial = scene.controls[rows[0]["action"]][0]
-    eligible = np.flatnonzero(initial)
-    sample_size = min(len(eligible), 9 if v5 else 54)
-    take = set(rng.choice(eligible, sample_size, replace=False).tolist())
-    take.add(focus)
-    movers = set(scene.data.get("motion", {}).get("indices", []))
-    take.update(movers)
-    changed = initial.copy()
-    for a in geometry:
-        changed &= scene.controls[a][0]
-    switch = np.flatnonzero(initial & ~changed)
-    limit = 4 if v5 else 10
-    accents = set(switch[::max(1, len(switch) // limit)].tolist()[:limit]) | movers | {focus}
-    take.update(accents)
-    tau = []
+def rays(sc, scene, rows, geometry, config):
+    """Sampled incident and reflected centre lines, independent of camera name."""
+    coll=collection(sc,"05  /  光路与隐式校验")
+    v5=config.get("presentation")=="v5"
+    policy=config.get("rays") or dict(incident=False,reflected=not v5,count=0 if v5 else 54,
+                                      selected=True,contributors=False,opacity=.48)
+    sc["aps_rays"]=json.dumps(policy)
+    movers=set(scene.data.get("motion",{}).get("indices",[]))
+    sources=movers|{r["focus"] for r in rows}
+    trace=[]
+    cache={}
     for row in rows:
-        t = row["phase"]
-        j = int(np.clip(np.searchsorted(scene.knots, t, side="right") - 1, 0, len(scene.knots) - 2))
-        u = np.clip((t - scene.knots[j]) / (scene.knots[j + 1] - scene.knots[j]), 0.0, 1.0)
-        tau.append((j, u))
-    for k in sorted(take):
-        m = emission("抽样光柱 " + str(k), (1.0, 0.84, 0.54) if k in movers else (1.0, 0.759, 0.39), 1.55)
-        tree = m.node_tree
-        light = tree.nodes.get("Emission")
-        transparent = tree.nodes.new("ShaderNodeBsdfTransparent")
-        mix = tree.nodes.new("ShaderNodeMixShader")
-        mix.inputs[0].default_value = (0.29 if k in accents else 0.18) if v5 else (0.41 if k in movers else 0.28)
-        tree.links.new(transparent.outputs[0], mix.inputs[1])
-        tree.links.new(light.outputs[0], mix.inputs[2])
-        tree.links.new(mix.outputs[0], tree.nodes.get("Material Output").inputs["Surface"])
-        val = [float((1 - u) * scene.unit[j, k] + u * scene.unit[j + 1, k]) * 2.4 for j, u in tau]
-        key_socket(light.inputs["Strength"], val)
-        ob = tube(
-            coll,
-            "光路 · " + str(scene.data["ids"][k]),
-            [scene.xyz[k], geometry[rows[0]["action"]][1][k]],
-            (0.044 if k in accents else 0.029) if v5 else (0.054 if k in movers else 0.043),
-            m,
-        )
-        ob.visible_shadow = False
-        ob.visible_glossy = False
-        ob.visible_diffuse = False
-        ob["row_index"] = int(k)
-        prev_a, prev_hidden = None, None
-        for t, row in enumerate(rows, 1):
-            a = row["action"]
-            camera = row["camera"]
-            show = (camera in ("5", "8") or camera in ("4", "7") and k in accents) if v5 else True
-            hidden = not (scene.controls[a][0][k] and show)
-            if hidden != prev_hidden:
-                ob.hide_render = ob.hide_viewport = hidden
-                ob.keyframe_insert("hide_render", frame=t)
-                ob.keyframe_insert("hide_viewport", frame=t)
-                prev_hidden = hidden
-            if a != prev_a:
-                tip = ob.data.splines[0].points[1]
-                tip.co = (*geometry[a][1][k], 1)
-                tip.keyframe_insert("co", frame=t)
-                prev_a = a
+        key=(row["action"],row["phase"],(row.get("anchor") or {}).get("cell"),row["focus"])
+        if key not in cache:
+            f=scene.frame(row["branch"],row["sim_s"])
+            picked=photography.ray_indices(scene,f,row,policy)
+            cache[key]=(picked,f["tau"])
+        take,tau=cache[key]
+        sources.update(take)
+        trace.append((take,tau))
+    for k in sorted(sources):
+        focus=k==rows[0]["focus"] or k in movers
+        for direction in ("reflected","incident"):
+            if direction=="incident" and not policy[direction] and not focus:
+                continue
+            reflected=direction=="reflected"
+            ident=str(scene.data["ids"][k])
+            title=("反射 · " if reflected else "入射 · ")+ident
+            color=(.265,.874,.868) if reflected else (1.,.684,.293)
+            m=emission(title,color,1.32)
+            tree=m.node_tree
+            light=tree.nodes.get("Emission")
+            trans=tree.nodes.new("ShaderNodeBsdfTransparent")
+            mix=tree.nodes.new("ShaderNodeMixShader")
+            mix.inputs[0].default_value=policy["opacity"]*(1 if focus else .45)
+            tree.links.new(trans.outputs[0],mix.inputs[1])
+            tree.links.new(light.outputs[0],mix.inputs[2])
+            tree.links.new(mix.outputs[0],tree.nodes.get("Material Output").inputs["Surface"])
+            key_socket(light.inputs["Strength"],[float(tau[k])*1.63 for _,tau in trace])
+
+            def ends(action):
+                if reflected:
+                    return [scene.xyz[k],geometry[action][1][k]]
+                sun=scene.sun_for(action) if hasattr(scene,"sun_for") else scene.sun
+                return [scene.xyz[k]+sun*180.,scene.xyz[k]]
+
+            ob=tube(coll,title,ends(rows[0]["action"]),.025 if focus else .016,m)
+            ob.visible_shadow=False
+            ob.visible_glossy=False
+            ob.visible_diffuse=False
+            ob["ray_kind"]=direction
+            ob["mirror_id"]=ident
+            ob["row_index"]=int(k)
+            prev_action,prev_hidden=None,None
+            for t,(row,(take,_)) in enumerate(zip(rows,trace),1):
+                a=row["action"]
+                hidden=not (policy[direction] and k in take)
+                if hidden!=prev_hidden:
+                    ob.hide_render=ob.hide_viewport=hidden
+                    ob.keyframe_insert("hide_render",frame=t)
+                    ob.keyframe_insert("hide_viewport",frame=t)
+                    prev_hidden=hidden
+                if a!=prev_action:
+                    for j,point in enumerate(ends(a)):
+                        tip=ob.data.splines[0].points[j]
+                        tip.co=(*point,1)
+                        tip.keyframe_insert("co",frame=t)
+                    prev_action=a
+
+
+def receiver_mask(sc):
+    """Store an occlusion mask beside each raw frame for the sRGB analysis pass."""
+    sc.use_nodes=True
+    sc.view_layers[0].use_pass_object_index=True
+    tree=sc.node_tree
+    tree.nodes.clear()
+    source=tree.nodes.new("CompositorNodeRLayers")
+    source.location=(-450,90)
+    main=tree.nodes.new("CompositorNodeComposite")
+    main.location=(20,180)
+    tree.links.new(source.outputs["Image"],main.inputs["Image"])
+    mask=tree.nodes.new("CompositorNodeOutputFile")
+    mask.base_path="//coverage"
+    mask.file_slots[0].path="screen-######"
+    mask.format.file_format="PNG"
+    mask.format.color_mode="BW"
+    mask.format.color_depth="8"
+    mask.format.compression=11
+    mask.location=(20,-20)
+    tree.links.new(source.outputs["IndexOB"],mask.inputs[0])
+
+
+def validate_paths(sc,scene,graph,frame,row):
+    policy=json.loads(sc["aps_rays"])
+    sun=scene.sun_for(row["action"]) if hasattr(scene,"sun_for") else scene.sun
+    sources=photography.ray_indices(scene,frame,row,policy)
+    seen=set()
+    worst=0.
+    worst_reflection=0.
+    for item in sc.objects:
+        if "ray_kind" not in item:
+            continue
+        tx=item.evaluated_get(graph)
+        k=item["row_index"]
+        kind=item["ray_kind"]
+        assert tx.hide_render==(k not in sources or not policy[kind])
+        if not tx.hide_render:
+            seen.add((k,kind))
+        segment=tx.data.splines[0].points
+        positions=np.asarray([pt.co[:3] for pt in segment])
+        xyz=scene.xyz[k]
+        goal=frame["aims"][k]
+        target=[xyz,goal] if kind=="reflected" else [xyz+sun*180,xyz]
+        worst=max(worst,float(np.abs(positions-target).max()))
+        if frame["mask"][k]:
+            norm=frame["normals"][k]
+            reflected=2.*(sun@norm)*norm-sun
+            worst_reflection=max(worst_reflection,float(np.abs(unit(goal-xyz)-reflected).max()))
+    expected={(k,d) for k in sources for d in ("incident","reflected") if policy[d]}
+    if seen!=expected or worst>1.e-4 or worst_reflection>2.e-6:
+        raise ArithmeticError(f"光路几何、可见性或反射定律复核失败 {worst} / {worst_reflection}")
+    return dict(visibleRays=len(seen),rayErrorM=worst,reflectionError=worst_reflection)
+
 
 
 def build(scene, folder, rows, config):
@@ -901,6 +886,7 @@ def build(scene, folder, rows, config):
     recorded = config.get("recording", False)
     sc.name = ("哈密一期 5.0 · 虚拟实时片段" if recorded else
                "哈密一期 APS 5.0 · 封存工程算例" if v5 else "哈密一期 APS 4.0 · 云散之前")
+    sc["aps_presentation"] = "v5" if v5 else "v4"
     sc["run_id"] = scene.data["id"]
     sc["sha256"] = scene.signature
     sc["scenario_id"] = scene.data["scenario"]["id"]
@@ -924,9 +910,12 @@ def build(scene, folder, rows, config):
     sc.cycles.transparent_max_bounces = 6
     sc.cycles.use_denoising = True
     sc.cycles.use_adaptive_sampling = False
+    sc.cycles.seed = 1529
+    sc.cycles.use_animated_seed = False
+    sc.render.use_motion_blur = False
     sc.cycles.denoising_input_passes = "RGB_ALBEDO_NORMAL"
-    sc.cycles.sample_clamp_direct = 8.0
-    sc.cycles.sample_clamp_indirect = 4.0
+    sc.cycles.sample_clamp_direct = 3.2 if v5 else 8.0
+    sc.cycles.sample_clamp_indirect = 1.8 if v5 else 4.0
     sc.render.resolution_x = config["width"]
     sc.render.resolution_y = config["width"] * 9 // 16
     sc.render.resolution_percentage = 100
@@ -936,7 +925,7 @@ def build(scene, folder, rows, config):
     sc.render.image_settings.compression = 11
     sc.view_settings.view_transform = "AgX"
     sc.view_settings.look = "AgX - Medium High Contrast"
-    sc.view_settings.exposure = -0.24
+    sc.view_settings.exposure = -0.12 if v5 else -0.24
     sc.frame_start = 1
     sc.frame_end = config["duration"] * config["fps"]
     coll = collection(sc, "00  /  镜头路径 · 可编辑")
@@ -974,15 +963,21 @@ def build(scene, folder, rows, config):
     geometry = {k: norm(scene, k) for k in set(r["action"] for r in rows)}
     sky(sc, scene, synthetic_ridges=dem is None, live_rows=rows if recorded else None)
     print("sky", flush=True)
-    cloud_volume(sc, scene, rows)
+    if not v5 or config.get("volume",False):
+        cloud_volume(sc, scene, rows)
     surface(sc, scene, rows, keys, indices, dem)
     print("terrain", flush=True)
     field(sc, scene, rows, keys, indices, geometry)
     print("mirrors", flush=True)
     tower(sc, scene, rows, keys, indices)
     print("tower", flush=True)
-    rays(sc, scene, rows, geometry, v5)
+    rays(sc, scene, rows, geometry, config)
     print("rays", flush=True)
+    if v5:
+        receiver_mask(sc)
+        sc.render.filepath="//renders/"
+        sc["aps_layers"]=json.dumps({k:config.get(k) for k in ("layer","saltPaths","rays")})
+        sc.frame_end=len(rows)
     for action in bpy.data.actions:
         # Blender 4.5 co-locates an object's visibility and the coordinates
         # on its Curve data in different slots. action.fcurves only sees
@@ -1007,7 +1002,7 @@ def build(scene, folder, rows, config):
             if scene.data.get("motion")
             else "几何更新按已生效的动作端点切换，未模拟扫掠。"
         )
-        + "\n停投水平姿态、塔体外观、镜面分片、管束竖纹、立柱、地形与云高为示意。上方热图为入射 FD。"
+        + "\n停投水平姿态、塔体外观、分片、管排、立柱、地形与云高为示意。工程热图为显示变换后的独立图层。"
         + ("\n采样时钟、会话和原帧号见 frames.csv。" if recorded else
            "\n主片之外的帧为同步对照分支。分批取原时机，改瞄轨迹取到位切换，其他取原方案。对应关系见 frames.csv。")
         + "\n主相机及姿态已逐帧写入，不需要外部脚本。镜面材质与入射图可在着色器节点中修改。"
@@ -1022,25 +1017,29 @@ def build(scene, folder, rows, config):
     bpy.ops.wm.save_as_mainfile(filepath=str(folder / "editable.blend"), compress=True)
 
 
-def validate(sc, scene, rows):
+def validate(sc, scene, rows, folder=None):
     if (
         sc["run_id"] != scene.data["id"]
         or sc["sha256"] != scene.signature
         or sc["scenario_id"] != scene.data["scenario"]["id"]
     ):
         raise ValueError("Blender 运行编号或限值不匹配")
+    assert sc["aps_location_sha"] == assets.location_digest(scene.data["ids"],scene.xyz)
+    assert sc["aps_asset_sha"] == assets.manifest()["assetSha"]
     blocks = [o for o in sc.objects if "aps_panel" in o]
     assert len(blocks) == 16 and sum(b["count"] for b in blocks) == len(scene.xyz)
     assert len([im for im in bpy.data.images if im.packed_file]) >= 4
     indices = {0, len(rows) - 1}
     indices.update(i for i, row in enumerate(rows) if i and rows[i - 1]["action"] != row["action"])
+    indices.update(i for i,row in enumerate(rows) if i and (row["shot"]!=rows[i-1]["shot"] or
+                                                row["branch"]!=rows[i-1]["branch"]))
     indices.update(max(i - 1, 0) for i in list(indices))
     stats = []
     movers = set(scene.data.get("motion", {}).get("indices", []))
     rays = {
         o["row_index"]: o
         for o in sc.objects
-        if o.type == "CURVE" and "row_index" in o and o["row_index"] in movers
+        if o.type == "CURVE" and o.get("ray_kind")=="reflected" and o["row_index"] in movers
     }
     if set(rays) != movers:
         raise ValueError("改瞄光路缺失")
@@ -1069,6 +1068,22 @@ def validate(sc, scene, rows):
         sample = dict(
             frame=ix + 1, t=r["sim_s"], online=r["online"], normal_error=err, branch=r["branch"]
         )
+        visible_error,levels=fittings.detail_check(sc,scene,graph,f,ix==0)
+        position_error,normal_world=fittings.checked_positions(sc,scene,blocks,graph,f,levels,
+                       folder/"blender-layout.csv" if folder and ix==0 else None)
+        assert np.all(levels[[row["focus"] for row in rows]]==2)
+        sample.update(geometry_error_m=visible_error,position_error_m=position_error,
+                      normal_world_error=normal_world,locationSha=sc["aps_location_sha"],
+                      levels=list(sc["aps_detail_counts"]),asset=sc["aps_asset_sha"],camera=r["camera"])
+        sample.update(validate_paths(sc,scene,graph,f,r))
+        camera = sc.camera.evaluated_get(graph)
+        from mathutils import Vector
+        v = np.asarray(camera.matrix_world.to_quaternion() @ Vector((0.,0.,-1.)))
+        look = unit(np.asarray(r["target"])-r["eye"])
+        focal = 12./math.tan(.5*math.radians(r["fov"]))
+        if (np.max(np.abs(v-look))>1.e-5 or abs(camera.data.lens-focal)>1.e-4
+                or np.max(np.abs(np.asarray(camera.matrix_world.translation)-r["eye"]))>5.e-4):
+            raise ArithmeticError("影片相机与帧时钟不匹配")
         if "sample_seq" in r:
             light = bpy.data.objects["太阳 · 采样几何"].evaluated_get(graph)
             from mathutils import Vector
@@ -1124,7 +1139,7 @@ def execute():
     bpy.ops.wm.open_mainfile(filepath=str(folder / "editable.blend"))
     sc = bpy.context.scene
     if args.task == "verify":
-        result = validate(sc, scene, rows)
+        result = validate(sc, scene, rows, folder)
         (folder / "blender_check.json").write_text(json.dumps(result, indent=2))
         print("Verified", len(result), max(x["normal_error"] for x in result), flush=True)
         return
@@ -1152,6 +1167,8 @@ def execute():
             raise RuntimeError("未找到已分配的 GPU")
     else:
         sc.cycles.device = "CPU"
+    print("APS_DEVICE", bpy.app.version_string, kind if not args.cpu else "CPU",
+          sc.cycles.denoiser, sc.view_settings.view_transform, sc.view_settings.exposure, flush=True)
     sc.render.threads_mode = "FIXED"
     sc.render.threads = 2
     sc.render.use_persistent_data = True
@@ -1161,6 +1178,9 @@ def execute():
         sc.cycles.samples = min(8, data["samples"])
     target = folder / ("preview" if args.preview else "raw")
     target.mkdir(exist_ok=True)
+    origin = None
+    if sc.get("aps_presentation") == "v5" and not args.preview:
+        origin = json.loads((folder / "request.json").read_text())["seal"]
     seq = (folder / args.list).read_text().split(",")
     for item in seq:
         if not item.strip():
@@ -1177,6 +1197,11 @@ def execute():
         sc.render.filepath = str(file.with_suffix(".partial.png"))
         bpy.ops.render.render(write_still=True)
         Path(sc.render.filepath).replace(file)
+        if origin is not None:
+            seal = target / f"{frame:06}.sha256"
+            part = seal.with_suffix(".tmp")
+            part.write_text(assets.frame_seal(folder, frame, origin), encoding="ascii")
+            part.replace(seal)
         print(f"APS_FRAME {frame} {time.monotonic() - t:.3f}", flush=True)
 
 

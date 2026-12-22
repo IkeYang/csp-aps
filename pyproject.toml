@@ -28,7 +28,8 @@ exact = ["pyscipopt>=5"]
 # GPU backend for the spot / flux kernels (CSPAPS_GPU=1); pick the CuPy wheel of your CUDA driver (12.x here;
 # CUDA 11 drivers: pip install cupy-cuda11x). RTX 2080 Ti (sm_75) and RTX 3080 (sm_86) are both supported.
 gpu = ["cupy-cuda12x>=13"]
-dev = ["pytest>=7", "streamlit>=1.35", "plotly>=5.18", "pyscipopt>=5"]
+survey = ["openpyxl>=3.0"]
+dev = ["openpyxl>=3.0", "pytest>=7", "streamlit>=1.35", "plotly>=5.18", "pyscipopt>=5"]
 
 [project.scripts]
 cspaps = "cspaps.cli:main"
@@ -40,7 +41,8 @@ where = ["src"]
 cspaps = ["data/*.yaml", "data/*.csv", "data/wrong_site/*.yaml", "data/wrong_site/*.csv",
           "data/hami/*.html", "data/hami/*.css", "data/hami/*.js",
           "data/twin/*.html", "data/twin/*.css", "data/twin/*.js",
-          "data/twin5/*.html", "data/twin5/*.css", "data/twin5/*.js", "data/twin5/*.svg", "data/twin5/*.json"]
+          "data/twin5/*.html", "data/twin5/*.css", "data/twin5/*.js", "data/twin5/*.svg", "data/twin5/*.json",
+          "data/twin5/*.yaml", "data/twin5/*.woff2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

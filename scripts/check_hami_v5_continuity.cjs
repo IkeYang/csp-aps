@@ -1,6 +1,8 @@
 const {chromium}=require('playwright'),fs=require('node:fs'),assert=require('node:assert/strict');
+const directory=process.env.HAMI_V5_BROWSER_DIR||'results/hami_v5/acceptance';
+fs.mkdirSync(directory,{recursive:true});
 (async()=>{
- const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE_PATH,args:['--use-angle=swiftshader','--enable-webgl','--enable-unsafe-swiftshader']});
+ const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE_PATH,args:process.env.HAMI_BROWSER_NATIVE?['--ignore-gpu-blocklist','--enable-gpu','--enable-webgl','--use-gl=angle','--use-angle=vulkan','--enable-features=Vulkan','--use-vulkan=native','--disable-vulkan-surface']:['--use-angle=swiftshader','--enable-webgl','--enable-unsafe-swiftshader']});
  const url=(process.env.HAMI_V5_URL||'http://localhost:8766/').replace(/\/$/,'')+'/',api=url+'api/v5';
  const get=async p=>(await (await fetch(api+p)).json());
  let marks=[],errors=[];
@@ -51,16 +53,16 @@ const {chromium}=require('playwright'),fs=require('node:fs'),assert=require('nod
  assert((await replacement.locator('#action-detail').innerText()).includes('拒动'));
  assert(action&&!action.complete);assert.equal(action.counts.request,12);assert.equal(action.counts.ack,10);assert.equal(action.counts.position,9);
  marks.push({stage:'missing_ack_and_rejected',counts:action.counts,complete:action.complete});
- await replacement.screenshot({path:'results/hami_v5/acceptance/v5-actions.png',fullPage:true});
+ await replacement.screenshot({path:directory+'/v5-actions.png',fullPage:true});
  await replacement.locator('#source-button').click();
  await replacement.getByRole('button',{name:/只读汇总/}).click();
  await replacement.locator('[data-page=monitor]').click();
  await replacement.waitForFunction(()=>HamiApp.frame?.source==='file');
  await replacement.waitForFunction(()=>document.querySelector('#assessment')?.innerText.includes('当前无法评估'),null,{timeout:8000});
  assert((await replacement.locator('#assessment').innerText()).includes('当前无法评估'));
- await replacement.screenshot({path:'results/hami_v5/acceptance/v5-file.png',fullPage:true});
+ await replacement.screenshot({path:directory+'/v5-file.png',fullPage:true});
  const out={marks,errors,at:new Date().toISOString()};console.log(JSON.stringify(out,null,2));
- fs.writeFileSync('results/hami_v5/acceptance/continuity-browser.json',JSON.stringify(out,null,2)+'\n');
+ fs.writeFileSync(directory+'/continuity-browser.json',JSON.stringify(out,null,2)+'\n');
  assert.deepEqual(errors,[])
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exit(1)});

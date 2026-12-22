@@ -111,7 +111,7 @@ def reconstruct(scene, notify, *, base_only=False):
     mask, pose, _ = scene.controls[0]
     if key(pose, mask) != initial["plan_id"]:
         raise ValueError("名义静态方案与归档初态不一致")
-    beam = beams(s, pose)
+    beam = beams(s, pose, on=mask)
     plan = Plan(
         s,
         sc,
@@ -142,7 +142,8 @@ def reconstruct(scene, notify, *, base_only=False):
         if not np.allclose(
             bank.display[i], scene.controls[j][-1].reshape(bank.display[i].shape), atol=1e-7, rtol=0
         ):
-            raise ValueError("天气节点热图与归档不一致")
+            err = np.max(np.abs(bank.display[i] - scene.controls[j][-1].reshape(bank.display[i].shape)))
+            raise ValueError(f"天气节点热图与归档不一致 · 镜单 {j} · 最大差 {err:.9g} kW/m²")
     if not np.array_equal(scene.knots, bank.sky.knots) or not np.array_equal(scene.unit, bank.sky.trans):
         raise ValueError("逐镜天气输入与归档不一致")
     return bank, ids

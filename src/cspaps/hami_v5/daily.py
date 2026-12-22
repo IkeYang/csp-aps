@@ -52,7 +52,9 @@ def info(identifier):
     return dict({k: day[k] for k in ("day_id", "date", "scenario_id", "rows", "margin", "reference_count",
                                       "unresolved", "repairs", "target_met", "notice", "accepted")},
                 sealed=sealed, **afd.settings(day["cfg"]),
-                mode=day["cfg"]["mode"], referenceDni=day["cfg"]["dni"])
+                mode=day["cfg"]["mode"], referenceDni=day["cfg"]["dni"],
+                flow=day["cfg"]["flow"], unavailable=day["cfg"]["unavailable"],
+                optics=day["cfg"].get("optics","legacy"))
 
 
 def archives():
@@ -105,7 +107,7 @@ def configuration(request, model):
     cfg, _ = normalize(dict(
         **inherited, **limits, time=f"{d}T13:42:00+08:00", dni=request["dni"],
         flow=flow, mode=request["mode"], unavailable=sorted(set(blocked)),
-        source="synthetic", initial="steady", weather="clear", pump="constant", dispatch="E1"))
+        source="synthetic", optics="joint-rect/1", initial="steady", weather="clear", pump="constant", dispatch="E1"))
     return cfg, float(request["buffer"])
 
 

@@ -10,6 +10,7 @@ import numpy as np
 from ..hami import PANEL_NAMES, SALT_OUTLET_DESIGN_C
 from . import NOTICE
 from .model import Control
+from .events import LEAD, TRAVEL, trajectory
 
 
 @dataclass
@@ -34,20 +35,9 @@ class Motion:
     thermal_ok_since: float | None = None
     thermal_last: float | None = None
 
-    def state(self, seconds):
-        if seconds >= self.scheduled:
-            return self.effective
-        if seconds <= self.start or not len(self.reached):
-            return self.source_ctrl
-        fraction = (seconds - self.start) / max(self.scheduled - self.start, 1.)
-        # Start/stop use a simulated endpoint mask. Mirrors that remain
-        # in service traverse a continuous idealized aim path.
-        move = self.reached[self.source_ctrl.on[self.reached] & self.effective.on[self.reached]]
-        if not len(move) or np.array_equal(self.source_ctrl.pose[move], self.effective.pose[move]):
-            return self.source_ctrl
-        pose = self.source_ctrl.pose.copy()
-        pose[move] += (self.effective.pose[move] - pose[move]) * fraction
-        return Control.new(pose, self.source_ctrl.on, self.source_ctrl.slot)
+    def state(self, seconds, *, before=False):
+        return trajectory(self.source_ctrl, self.effective, self.start, self.scheduled,
+                          seconds, before=before)
 
 
 class VirtualExecution:
@@ -106,10 +96,12 @@ class VirtualExecution:
         current = self.ctrl
         changed = (target.on != current.on) | (target.on & current.on & np.any(target.pose != current.pose, axis=1))
         wanted = np.flatnonzero(changed)
-        self.last_target = target.slot
         if not len(wanted):
-            self.ctrl = target
+            if seconds >= when:
+                self.ctrl = target
+                self.last_target = target.slot
             return None
+        self.last_target = target.slot
         # Known fault groups preserve the previous verified state. Their
         # missing effects are never invented when the timer expires.
         gone = np.empty(0, dtype=int)
@@ -126,12 +118,20 @@ class VirtualExecution:
         self.sequence += 1
         self.pending = task = Motion(
             identifier or f"{self.session}-A{self.sequence:04d}", current, target, effective, when,
-            max(seconds + 2, when - 4) if starts is None else starts,
+            max(seconds + 2, when - TRAVEL) if starts is None else starts,
             seconds, reason, kind, wanted, ack, reached, gone, reject,
         )
         change = [[int(i), bool(current.on[i]), *map(float, current.pose[i]), bool(target.on[i]),
                    *map(float, target.pose[i])] for i in wanted]
-        self._event(task, "request", wanted, wall, seconds, available, reason=reason,
+        snapshot = self.m.s
+        field = getattr(getattr(snapshot,"model",None),"field",None)
+        ids = getattr(field,"ids",None)
+        evidence = dict(schema="virtual-motion/1",day=getattr(self.m,"day",None),
+                        inputId=getattr(snapshot,"signature",None),scenario=getattr(getattr(self.m,"sc",None),"id",None),
+                        scheduled=when,requested=seconds,start=task.start,actualPlan=effective.id,
+                        mirrorIds=[str(ids[i]) for i in wanted] if ids is not None else None,
+                        kks=[str(snapshot.kks[i]) for i in wanted] if hasattr(snapshot, "kks") else None)
+        self._event(task, "request", wanted, wall, seconds, available, reason=reason, version=evidence,
                     startsAt=self.m.civil(task.start), expectedEffectAt=self.m.civil(when),
                     forecast=identifier, changes=change)
         self.fault = "none"
@@ -140,7 +140,8 @@ class VirtualExecution:
     def schedule_advice(self, intervention, identifier, seconds, wall):
         if (self.pending is not None or not self.m.window(seconds)
                 or intervention.origin != "aps" or intervention.start - seconds < 2
-                or intervention.end <= intervention.start):
+                or intervention.end <= intervention.start or intervention.end - seconds < LEAD
+                or not self.m.window(intervention.end)):
             raise ValueError("本轮动作已来不及发起或已有镜组在运行，请等待新预测")
         kind = "joint" if intervention.aim and intervention.off else ("aim" if intervention.aim else "off")
         return self._start(intervention.control, seconds, intervention.end, wall,
@@ -163,16 +164,27 @@ class VirtualExecution:
 
     def tick(self, seconds, wall, available):
         task = self.pending
+        if task is not None and task.desired.slot is None and seconds < task.scheduled:
+            # A label can advance during shutdown preparation, without
+            # altering the in-flight motion, pose or illuminated set.
+            slot = self.m.target(seconds)
+            if slot.id == task.source_ctrl.id and slot.slot != task.source_ctrl.slot:
+                self.ctrl = task.source_ctrl = slot
         if task is None:
             now_plan = self.m.target(seconds)
             if now_plan.slot != self.last_target:
-                # Running over a boundary during a late tick does not teleport
-                # the field. Report a late virtual change with full feedback.
-                self._start(now_plan, seconds, seconds + 8, wall, "日计划换单 · 延迟开始", "day", available)
-            else:
+                if now_plan.id == self.ctrl.id:
+                    self.ctrl, self.last_target = now_plan, now_plan.slot
+                else:
+                    self._start(now_plan, seconds, seconds + LEAD, wall, "日计划换单 · 延迟开始", "day", available)
+            if self.pending is None:
                 effective_at, next_plan = self.m.next_control(seconds)
-                if 0 < effective_at - seconds <= 8 and next_plan.slot != self.last_target:
-                    self._start(next_plan, seconds, effective_at, wall, "日计划换单", "day", available)
+                if 0 < effective_at - seconds <= LEAD and next_plan.slot != self.last_target:
+                    when = max(effective_at, seconds + LEAD)
+                    reason = "日末提前撤出" if next_plan.slot is None else "日计划换单"
+                    if when > effective_at:
+                        reason += " · 提前量不足，按实际到位复核"
+                    self._start(next_plan, seconds, when, wall, reason, "day", available)
             task = self.pending
         if task is None:
             return self.ctrl
@@ -192,7 +204,7 @@ class VirtualExecution:
             return self.ctrl
         return task.state(seconds)
 
-    def check(self, optical, afd, valid, temp, wall, available):
+    def check(self, optical, afd, valid, temp, wall, available, *, witness=None):
         for task in tuple(self.waiting):
             t = optical.seconds
             if not available:
@@ -203,10 +215,17 @@ class VirtualExecution:
                 continue
             if t - task.scheduled < 2:
                 continue
+            if not valid:
+                self._event(task, "observation_stopped", task.reached, wall, t, True,
+                            reason="超出稳定运行窗口或限值失效，光热与出口未评估")
+                self.waiting.remove(task)
+                continue
             same = optical.ctrl.id == task.effective.id
             matched = (optical.ctrl.on[task.reached] == task.desired.on[task.reached]) & np.all(
                 optical.ctrl.pose[task.reached] == task.desired.pose[task.reached], axis=1)
             margin = float((self.m.sc.check * afd - optical.q[0]).min()) if valid else None
+            if witness is not None and valid:
+                margin = min(margin,witness["margin"])
             thermal_ok = (same and valid and matched.all() and margin is not None and margin >= 0
                           and np.isfinite(temp).all() and temp[:, -1].max() <= SALT_OUTLET_DESIGN_C)
             if task.effect_at is None and "effect_failed" not in task.stamps and "effect_verified" not in task.stamps:

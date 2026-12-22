@@ -135,13 +135,14 @@ def actual_beams(lib,on,ids,recovery):
     if not cache:
         for i,pose in enumerate(lib.poses):
             cache[i]=lib.s.beams(pose)
-    arrays=[a.copy() for a in vars(cache[0]).values()]
+    fields=("aim","t","sigma","power")
+    arrays=[getattr(cache[0],k).copy() for k in fields]
     for i in np.unique(ids):
         if not i:
             continue
         where=(ids==i)
-        for a,b in zip(arrays,vars(cache[int(i)]).values()):
-            a[where]=b[where]
+        for a,k in zip(arrays,fields):
+            a[where]=getattr(cache[int(i)],k)[where]
     arrays[-1]*=on*(lib.tau+(1.-lib.tau)*recovery)
     return Beams(*arrays)
 

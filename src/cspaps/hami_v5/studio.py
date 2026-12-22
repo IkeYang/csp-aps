@@ -18,17 +18,24 @@ from pathlib import Path
 
 from ..hami_v3.common import sha
 from ..hami_v4.spec import ROOT, digest, read, write
-from . import afd, catalog, examples
+from . import afd, catalog, examples, photography
+from .film_options import DEFAULTS, appearance, pipeline
+from ..hami_v4.exchange import decoded
+from ..hami_v4.shots import frames
+from ..hami_v4.spec import clean
 from .capture import CAPTURE_ID
 from .contract import iso
 from .terrain import TERRAIN, terrain_view
 
 LOG = logging.getLogger("hami.v5.studio")
 QUALITIES = {"preview": (1280, 8), "report": (1920, 24), "exhibit": (3840, 48)}
-ASSETS = ("engineering.mp4", "show.mp4", "storyboard.jpg", "editable.blend", "frames.csv", "preview.png", "blender_check.json")
+ASSETS = ("engineering.mp4", "show.mp4", "storyboard.jpg", "editable.blend", "frames.csv", "preview.png", "blender_check.json",
+          "resources.json", "composition.json", "blender-layout.csv", "probe.json", "sample-clock.csv")
+SAMPLE = re.compile(r"sample-\d{6}\.png")
 JOB_ID = re.compile(r"V5F-[a-f0-9]{16}")
-OPTIONS = frozenset(("case", "sha", "quality", "mode", "branch", "duration", "fps", "speed",
+REQUIRED = frozenset(("case", "sha", "quality", "mode", "branch", "duration", "fps", "speed",
                      "start", "style", "cameras", "path"))
+OPTIONS = REQUIRED.union(DEFAULTS)
 
 
 def atomic(path, obj):
@@ -46,7 +53,7 @@ def stamp(folder, **kwargs):
 
 
 def checked(options, scene, root, *, recording=False):
-    if not isinstance(options, dict) or set(options) != OPTIONS:
+    if not isinstance(options, dict) or not REQUIRED <= set(options) <= OPTIONS:
         raise ValueError("渲染字段不完整，请从渲染中心发起")
     q, mode = options.get("quality"), options.get("mode")
     branch, style = options.get("branch"), options.get("style")
@@ -91,10 +98,13 @@ def checked(options, scene, root, *, recording=False):
         path = []
     if style == "path":
         cams = []
+    if style == "path" and len(path) - 1 > fps * duration - 1:
+        raise ValueError("影片帧数不足以覆盖全部关键点，请增加帧率或时长")
     width, samples = QUALITIES[q]
     return dict(id=scene.data["id"], sha=scene.signature, root=str(root), recording=recording,
                 width=width, samples=samples, style=style, branch=branch, duration=duration, fps=fps,
-                start=float(start), speed=float(speed), cameras=cams or ["1"], path=path, presentation="v5")
+                start=float(start), speed=float(speed), cameras=cams or ["1"], path=path, presentation="v5",
+                **appearance(options, scene))
 
 
 @dataclass
@@ -111,7 +121,8 @@ def verified_file(file, signature, mtime, size):
 def sample_settings(options):
     """Frame budget compatibility. Deliberately independent of machine paths."""
     return {k: options.get(k) for k in ("id", "sha", "branch", "width", "samples", "style",
-            "duration", "fps", "start", "speed", "cameras", "path", "visual_terrain_sha", "presentation")}
+            "duration", "fps", "start", "speed", "cameras", "path", "visual_terrain_sha", "presentation",
+            "focusId", "face", "layer", "receiverCell", "saltPaths", "volume", "rays", "pipeline")}
 
 
 class Studio:
@@ -154,7 +165,7 @@ class Studio:
                     continue
         return out
 
-    def submit(self, req):
+    def resolve(self, req):
         if not isinstance(req, dict) or not isinstance(req.get("case"), str):
             raise ValueError("请选择一个带光热时间轴的封存来源")
         case_id = req["case"]
@@ -180,16 +191,43 @@ class Studio:
                 title = catalog.lessons()[case_id]["title"]
             terrain_src, terrain_digest = TERRAIN, (terrain_view() or {}).get("sha")
         options = checked(req, sc, root, recording=clip)
+        if terrain_digest:
+            options["visual_terrain_sha"] = terrain_digest
+        options["pipeline"] = pipeline(sc)
+        return sc, title, terrain_src, terrain_digest, options
+
+    def preview(self, req):
+        """Use the actual film clock and the exact offline projection in the browser."""
+        sc, _, _, _, task = self.resolve(req)
+        clock = frames(sc, task)
+        review = photography.review_path(sc, clock, decoded(sc.data["terrain"], "<f4"))
+        probes = photography.samples(clock)
+        return clean(dict(settings=sample_settings(task), clockSha=digest(clean(clock)),
+                          frames=clock, composition=review,
+                          samples=[dict(frame=x["probeSourceFrame"], reason=x["reason"]) for x in probes]))
+
+    def submit(self, req):
+        sc, title, terrain_src, terrain_digest, options = self.resolve(req)
+        case_id = req["case"]
         with self.lock:
             if sum(x["state"] in ("queued", "running", "pausing") for x in self.listing()) >= 4:
                 raise ValueError("渲染队列已满，稍后再提交")
-            if terrain_digest:
-                options["visual_terrain_sha"] = terrain_digest
             schedule = sample_settings(options)
             probe = next((s for s in self.listing() if s.get("mode") == "sample" and
                           s["state"] == "complete" and s.get("settings") == schedule and s.get("budget")), None)
             if req["mode"] == "film" and probe is None:
                 raise ValueError("请先使用本次的镜头、时钟和质量设置实测代表性样帧")
+            if req["mode"] == "film":
+                if options["budgetSeconds"] and probe["budget"]["upperSeconds"] > options["budgetSeconds"]:
+                    raise ValueError("同配置实测估计上限超过预算，请缩短影片或调整限额后重新评估")
+                if probe["budget"].get("encodingMeasuredSeconds") is None:
+                    raise ValueError("编码环境未实测，请核对 FFmpeg 并重新提交样帧")
+                if probe["budget"].get("unmeasured"):
+                    raise ValueError("代表镜段未全部实测，不能据此提交成片")
+                for name in ("storyboard.jpg", "blender_check.json", "composition.json", "resources.json"):
+                    self.asset(probe["id"], name)
+                options["probeClockSha"] = probe["budget"]["clockSha"]
+                options["probeDevices"] = probe["budget"]["devices"]
             identifier = "V5F-" + uuid.uuid4().hex[:16]
             dest = self.root / identifier
             dest.mkdir(exist_ok=False)
@@ -203,13 +241,13 @@ class Studio:
             return stamp(dest, id=identifier, case=case_id, mode=mode, quality=quality,
                          branch=options["branch"], style=options["style"], run=sc.data["id"], sha=sc.signature,
                          terrainSha=options.get("visual_terrain_sha"),
-                         settings=schedule, probe=probe["id"] if probe and mode == "film" else None,
+                         settings=schedule, budgetSeconds=options.get("budgetSeconds"), probe=probe["id"] if probe and mode == "film" else None,
                          caption=title + (" · 样帧" if mode == "sample" else " · Blender 成片"),
                          state="queued", message="本地离线渲染排队", progress=0, files={})
 
     def control(self, req):
         if (not isinstance(req, dict) or set(req) != {"id", "action"} or not isinstance(req["id"], str)
-                or not JOB_ID.fullmatch(req["id"]) or req["action"] not in ("pause", "resume")):
+                or not JOB_ID.fullmatch(req["id"]) or req["action"] not in ("pause", "resume", "stop", "retry")):
             raise ValueError("请选择要暂停或继续的本机渲染任务")
         folder = self.root / req["id"]
         with self.lock:
@@ -218,15 +256,19 @@ class Studio:
                 raise ValueError("本地任务编号不匹配")
             marker = folder / ".pause"
             state = current["state"]
-            if req["action"] == "pause":
+            if req["action"] in ("pause", "stop"):
+                if req["action"] == "stop" and state in ("queued", "paused", "failed"):
+                    return stamp(folder, state="stopped", message="已停止，保留已完成的帧")
                 if state == "queued":
                     return stamp(folder, state="paused", message="尚未开始，已暂停")
                 if state == "running" and current.get("phase") != "encoding":
+                    if req["action"] == "stop":
+                        (folder / ".stop").touch()
                     marker.touch()
                     return dict(id=req["id"], state="pausing", message="等待当前帧写完并保留进度")
                 raise ValueError("只有排队或渲染中的任务能够暂停，编码阶段请等待完成")
-            if state != "paused":
-                raise ValueError("该任务尚未暂停")
+            if state not in (("failed",) if req["action"] == "retry" else ("paused", "stopped")):
+                raise ValueError("作业仍在运行或已经完成，无法重启")
             if self.active and self.active.folder == folder and self.active.process.poll() is None:
                 raise ValueError("渲染器正在释放显存，请稍后继续")
             if sum(x["state"] in ("queued", "running", "pausing") for x in self.listing()) >= 4:
@@ -236,11 +278,12 @@ class Studio:
             if (digest(request) != original or request["request"] != req["id"]
                     or request["task"]["sha"] != current["sha"]):
                 raise ValueError("任务摘要已改变，不能继续")
+            (folder / ".stop").unlink(missing_ok=True)
             marker.unlink(missing_ok=True)
             return stamp(folder, state="queued", phase="resume", message="已重新排队，保留此前完整帧")
 
     def asset(self, job, name):
-        if not JOB_ID.fullmatch(job) or name not in ASSETS:
+        if not JOB_ID.fullmatch(job) or (name not in ASSETS and not SAMPLE.fullmatch(name)):
             raise FileNotFoundError("渲染资源不存在")
         folder = self.root / job
         s = read(folder / "status.json")
@@ -289,7 +332,7 @@ class Studio:
                         self.active = None
                         if code != 0:
                             s = read(current.folder / "status.json")
-                            if s["state"] not in ("complete", "paused", "failed"):
+                            if s["state"] not in ("complete", "paused", "failed", "stopped"):
                                 stamp(current.folder, state="failed",
                                       message="渲染进程退出，细节见本地作业日志")
                     for folder in reversed(self._folders()):

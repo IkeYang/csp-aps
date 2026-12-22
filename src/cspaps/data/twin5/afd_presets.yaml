@@ -1,0 +1,31 @@
+version: hami-study-v1
+notice: 模拟 AFD，仅用于研究，未经哈密厂方核准
+severity: {S1: 700, S2: 850, S3: 1000, S4: 1150, S5: 1300}
+labels: {S1: 严苛, S2: 偏严, S3: 中等, S4: 偏宽, S5: 宽松}
+profiles: {P0: 全高恒定, P1: 下严上宽, P2: 下宽上严, P3: 两端严中部宽, P4: 中部严两端宽}
+presets: [S3-P0, S1-P3, S2-P3, S3-P3, S4-P3, S5-P3]
+defaults:
+  source: synthetic
+  preset_version: hami-study-v1
+  severity: S3
+  profile: P0
+  beta: 0.1
+  scope: all_panels
+  background: S3-P0
+  basis: incident
+  unit: kW/m2
+  margin: 0.05
+  solver_reserve: 0.012
+  state_modifier: off_fixed
+  initial_state: recompute_static
+thermal:
+  a: 0.1
+  b: 0.1
+  flow_ref: 426.8
+  r_min: 0.25
+  r_max: 1.0
+  t_min: 290
+  t_max: 565
+  tol_temperature_c: 0.005
+  tol_limit_kw: 0.005
+  iterations: 12

@@ -16,10 +16,10 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from ..hami_v3.common import NOTE, csv_out, heat, key, sha
+from ..hami_v3.common import NOTE, csv_out, heat, incident, key, sha
 from .archive import folder_for, new_id, safe_id
 from .exchange import load_scene
-from .field import project, supports
+from .field import delta_indices, project, supports
 from .inventory import inventories, tail_check
 from .physics import environment, simulate
 from .plans import beams
@@ -188,8 +188,10 @@ def optical_timeline(parent, switches, notify, *, full_knots=False, capture=Fals
     if np.any(np.diff(times) < 0) or any(t <= 0 for t in times[1:]):
         raise ValueError("分批时钟次序无效")
     rec = s.model.rec
-    shape = np.concatenate([sc.shape(g.panel, (g.cell_z - rec.bottom) / rec.height) for g in s.grids])
-    panel = np.concatenate([g.panel for g in s.grids])
+    grids = (*s.grids, parent.witness)
+    shape = np.concatenate([sc.shape(g.panel, (g.cell_z - rec.bottom) / rec.height) for g in s.grids]
+                           + [sc.shape(parent.witness.panel, parent.witness.u)])
+    panel = np.concatenate([g.panel for g in grids])
     gridsize = len(s.grids[0].panel)
     row_bytes = len(shape) * 8
     nk = len(sky.knots)
@@ -201,13 +203,13 @@ def optical_timeline(parent, switches, notify, *, full_knots=False, capture=Fals
     current_on = plan.on
     origin = plan.pose
     current_pose = origin
-    beam = beams(s, origin)
+    beam = previous = beams(s, origin, on=current_on)
     # The unmodified, verified nominal field is shared only inside this one
     # immutable scene. It is never reused across scenarios or requests.
     if not hasattr(parent, "anchor_fields"):
-        initial = np.concatenate(plan.q)
+        initial = np.concatenate([*plan.q, incident(beam, parent.witness, current_on)])
         online = np.flatnonzero(plan.on)
-        ref = np.array([initial - project(beam, online, 1 - light, s.grids) for light in sky.trans])
+        ref = np.array([initial - project(beam, online, 1 - light, grids) for light in sky.trans])
         np.maximum(ref, 0, out=ref)
         if np.max(np.abs(parent.display[0] - ref[:, :gridsize])) > 1e-7:
             raise ValueError("分批试算的基准光斑与原场景不一致")
@@ -230,11 +232,8 @@ def optical_timeline(parent, switches, notify, *, full_knots=False, capture=Fals
         until = hi + 2
         on, pose = item.on, item.pose
         restored = not len(changed(on, pose, plan.on, origin))
-        moved = (current_pose != pose).any(axis=1)
-        remove = np.flatnonzero(current_on & (~on | moved))
-        add = np.flatnonzero(on & (~current_on | moved))
-        previous = beam if np.array_equal(origin, current_pose) else beams(s, current_pose)
-        subsequent = beam if np.array_equal(origin, pose) else beams(s, pose)
+        subsequent = beam if restored else beams(s, pose, on=on)
+        remove, add = delta_indices(previous, subsequent, current_on, on, current_pose, pose)
         if restored:
             q[lo:] = spans[0][1][lo:]
         elif not on.any():
@@ -243,13 +242,15 @@ def optical_timeline(parent, switches, notify, *, full_knots=False, capture=Fals
             for a in range(lo, nk):
                 light = sky.trans[a]
                 if len(remove):
-                    q[a] -= project(previous, remove, light, s.grids)
+                    q[a] -= project(previous, remove, light, grids)
                 if len(add):
-                    q[a] += project(subsequent, add, light, s.grids)
+                    q[a] += project(subsequent, add, light, grids)
+                if sc.table:
+                    q[a, -len(parent.witness.panel):] = incident(subsequent, parent.witness, on * light)
             if q[lo:].min() < -1e-7:
                 raise ArithmeticError("分批叠加产生异常负入射")
             np.maximum(q[lo:], 0, out=q[lo:])
-        current_on, current_pose = on, pose
+        previous, current_on, current_pose = subsequent, on, pose
         if restored:
             events.append((item.second, 0))
             continue

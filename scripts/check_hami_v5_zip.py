@@ -40,6 +40,28 @@ def audit(path, *, staging=False):
                 raise ValueError(f"Runtime content in delivery {filename}")
             names.add(name)
         manifest = json.loads(archive.read(ROOT + "delivery-manifest.json"))
+        if manifest.get("dataset") == "synthetic":
+            required = {"src/cspaps/data/twin5/"+x for x in (
+                "sample.yaml","afd_presets.yaml","terrain.json","scales.json","index.html","app.js","style.css",
+                "console.css","icons.svg","field5.js","plots.js","cases-ui.js","scene5.js","evidence-ui.js",
+                "render-ui.js","compare-ui.js","workspaces.js","dni-ui.js","afd-ui.js","dni.css","afd.css")}
+            required.update("src/cspaps/hami_v5/"+x+".py" for x in (
+                "synthetic","assets","evidence","dense","events","limits","study","research","thermal",
+                "film_options","film_budget","film_dni","film_layers","photography","studio","render_worker"))
+            required.update({"tests/conftest.py","docs/HAMI-INPUTS.md","src/cspaps/hami_shadow.py",
+                             "src/cspaps/hami_v3/witness.py","scripts/run_hami_v5.sh","scripts/install_hami_v5.sh",
+                             "scripts/check_hami_v5_review.cjs","scripts/check_hami_v5_scene.cjs","scripts/audit_hami_layout.py",
+                             "scripts/hami_v4_blender.py","scripts/hami_blender_assembly.py","scripts/build_hami_blender_scene.py"})
+            if manifest.get("vendor"):
+                for env in ("linux","blender","gpu"):
+                    required.add(f"vendor/{env}-cp311.txt")
+                    area="vendor/"+("" if env=="linux" else env+"-")+"wheels/"
+                    if not any(n.startswith(area) and n.endswith(".whl") for n in names):
+                        raise ValueError(f"Missing wheel set {env}")
+            if required - names or any(n.startswith(("results/","reference/","evidence/")) or
+                    PurePosixPath(n).name in ("layout.csv","kks_map.csv","scene.json","schedule.zip")
+                    or PurePosixPath(n).suffix in (".xlsx",".dwg",".blend") for n in names):
+                raise ValueError("Incomplete sample or site data in sample ZIP")
         raw = archive.read(ROOT + "SHA256SUMS")
         if manifest["staging"] is not staging or manifest["sha256"] != sha256(raw).hexdigest():
             raise ValueError("Wrong delivery type or invalid manifest digest")

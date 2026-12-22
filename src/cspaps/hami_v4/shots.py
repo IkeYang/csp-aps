@@ -107,15 +107,14 @@ def shot(camera, u, scene, record, mirror=None, presentation=None):
     a = (u * u * (3 - 2 * u)) * 0.65 + u * 0.35
     target = np.array([0.0, 0.0, 200.0])
     if presentation == "v5":
-        if camera == "1":
-            return point(30 + 9 * a, 1660 - 180 * a, 960 - 190 * a), [-60, 190, 45], 48.0
-        if camera == "2":
-            pos = interpolate([129, 368, 17], [71, 181, 24], a)
-            return pos, [-15, -10, 52 + 25 * a], 62.0 - 7 * a
-        if camera == "3":
-            return point(30 - 21 * a, 490 - 162 * a, 162 + 60 * a), [-13, 12, 145], 36.0
-        if camera == "5":
-            return point(52 - 51 * a, 39 - 7 * a, 199 + 9 * a), target, 35.0
+        from ..hami_v5.photography import camera as pose
+
+        if hasattr(scene, "at"):
+            result = pose(camera, u, scene, scene.at(record), mirror,
+                          decoded(scene.data["terrain"], "<f4"))
+            if result is not None:
+                return result
+
     if camera == "1":
         return point(145 + 32 * a, 1470 - 500 * a, 1890 - 250 * a) + [0, 240, 0], [0, 275, 0], 53.0
     if camera == "2":
@@ -284,6 +283,27 @@ def frames(scene, cfg):
             0,
             data["end"],
         )
+    current = cfg.get("presentation") == "v5"
+    if current:
+        from ..hami_v5 import photography as photo
+
+        surface = decoded(data["terrain"], "<f4")
+        selected = cfg.get("focusId")
+        if selected is not None:
+            mirror = [str(x) for x in data["ids"]].index(str(selected))
+        elif not eligible.any():
+            # A dark recording has no valid focus. A mechanical view may still
+            # select a real, present mirror, but it never becomes a light source.
+            mirror = int(np.argmin(np.linalg.norm(scene.xyz, axis=1)))
+        regions = {}
+        focus_power = {}
+        if selected is None:
+            start_frame = scene.frame(mode, cfg["start"])
+            start_action = start_frame["record"]["action"]
+            watts = photo.response_arrays(scene, start_action)[0]
+            lit = start_frame["mask"] & scene.available & (start_frame["dni"] > 0) & (watts > 0)
+            if lit.any() and not lit[mirror]:
+                mirror = int(np.argmin(np.where(lit, np.linalg.norm(focus, axis=1), np.inf)))
     for i in range(n):
         pos = i / max(n - 1, 1)
         if story:
@@ -311,12 +331,23 @@ def frames(scene, cfg):
             yaw = c2["yaw"] - c1["yaw"]
             cam = {k: interpolate(c1[k], c2[k], u) for k in ("to", "radius", "pitch", "fov")}
             cam["yaw"] = c1["yaw"] + u * np.arctan2(np.sin(yaw), np.cos(yaw))
+            if current:
+                cam["radius"] = math.exp((1-u)*math.log(c1["radius"])+u*math.log(c2["radius"]))
             position, to, fov = eye_target(cam)
             camera = "P" + str(j + 1)
+            if current and j not in regions:
+                regions[j] = dict(cell=photo.anchor(scene,main_frame,cfg.get("receiverCell")))
         else:
             if motion and 4 <= j <= 7:
                 camera = "7" if j == 4 else "5"
-            position, to, fov = shot(camera, u, scene, r, mirror, cfg.get("presentation"))
+            result = None
+            if current:
+                if j not in regions:
+                    regions[j] = dict(cell=photo.anchor(scene,main_frame,cfg.get("receiverCell")),
+                                      face=cfg.get("face"),referenceNormal=main_frame["normals"][mirror])
+                result = photo.camera(camera, u, scene, main_frame, mirror, surface, regions[j],
+                                      cfg.get("aspect",photo.ASPECT))
+            position, to, fov = result if result is not None else shot(camera, u, scene, r, mirror)
             if motion and j == 4:
                 p = scene.xyz[mirror]
                 position = p + point(197 - u * 60, 26 - 9 * u, 10 - 4 * u)
@@ -366,6 +397,18 @@ def frames(scene, cfg):
                 valid=record["valid"],
                 focus=mirror,
             )
+            if current:
+                act = record["action"]
+                if act not in focus_power:
+                    focus_power[act] = float(photo.response_arrays(scene, act)[0][mirror])
+                hit = bool(scene.available[mirror] and main_frame["mask"][mirror]
+                           and main_frame["dni"][mirror] > 0 and focus_power[act] > 0)
+                region = regions.get(j) or {}
+                result.update(focus_id=str(data["ids"][mirror]), focus_on=bool(main_frame["mask"][mirror]),
+                              focus_lit=hit, focus_dni=float(main_frame["dni"][mirror]),
+                              focus_xyz=scene.xyz[mirror].tolist(),
+                              focus_aim=main_frame["aims"][mirror].tolist() if hit else None,
+                              anchor=region.get("cell"), face=cfg.get("face"), cameraModel=photo.VERSION)
             if cfg.get("recording"):
                 result.update(sample_seq=record["seq"], sample_id=record["scene"], sample_utc=record["sampledAt"],
                               sample_beijing=record["simAt"], session=record["session"], sim_absolute=record["simSecond"])

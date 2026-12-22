@@ -1,6 +1,6 @@
 # CSP-APS · 哈密一期镜场瞄准策略
 
-[三维调度](http://localhost:8765/) · [V4 操作与复算](docs/HAMI-V4.md) · [会议及提资核对](docs/HAMI-SOURCES.md) · [原型资料](docs/HAMI-PHASE1.md)
+[三维调度](http://localhost:8765/) · [V4 操作与复算](docs/HAMI-V4.md) · [提资导入与缺口](docs/HAMI-INPUTS.md) · [原型资料](docs/HAMI-PHASE1.md)
 
 ## 哈密一期实时数字孪生系统 V5
 
@@ -102,7 +102,7 @@ cspaps realtime cases/hami_phase1/case.yaml --time "2026-06-21 13:42" --dni 800 
 
 ## 项目资料
 
-- [会议与工程资料的逐项对照](docs/HAMI-SOURCES.md)给出会议时间戳、原始文件和口径差异。
+- [工程输入与合成样例](docs/HAMI-INPUTS.md)列出授权资料、核查顺序与数据边界。
 - [云散时的动作与延时复核](docs/HAMI-PHASE1.md#云散时调点和投撤镜各起什么作用)比较只调点、只投撤镜和两项联动的结果。
 - [哈密仿真与 Blender 复现](docs/HAMI-PHASE1.md)列出安装说明、仿真脚本、双镜头视频和验证数据。
 - 通用 APS 可用 `cspaps gui cases/aksai_demo.yaml` 加载另一个算例，提供单时刻优化、云影回放和光学校验。通用算例使用各自的假设，哈密一期联动热工计算使用本项目专用入口。

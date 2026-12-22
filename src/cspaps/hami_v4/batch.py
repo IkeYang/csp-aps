@@ -100,7 +100,7 @@ def fixed_plan(cfg, sc, reference):
     plan_id = key(pose, on)
     if plan_id != d["static"]["plan_id"] or plan_id != d["controls"]["0"]["plan"]:
         raise ValueError("旧镜单的目标或投入状态不符")
-    beam = beams(s, pose)
+    beam = beams(s, pose, on=on)
     flow = np.asarray(cfg["flow"], float)
     power = heat(incident(beam, s.grids[0], on), s.grids[0])
     temp = salt_temperatures(power, flow)

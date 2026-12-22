@@ -50,7 +50,13 @@ class Plan:
         return self.meta["plan_id"]
 
 
-def beams(s, pose, idx=None, vector=None, dni=None):
+def beams(s, pose, idx=None, vector=None, dni=None, *, on=None, review=None):
+    # Projection can be sparse. Visibility depends on the whole scene.
+    if review is None:
+        review = getattr(s.model, "review", None)
+    if idx is not None and (review is not None or s.model.case.shading.enabled):
+        from ..hami_v3.common import subset
+        return subset(beams(s, pose, vector=vector, dni=dni, on=on, review=review),idx)
     where = slice(None) if idx is None else idx
     return beams_at(
         s.model.case,
@@ -59,11 +65,16 @@ def beams(s, pose, idx=None, vector=None, dni=None):
         pose[where, 1],
         s.vector if vector is None else vector,
         s.dni if dni is None else dni,
+        on=on, review=review,
     )
 
 
 def static_snapshot(cfg):
     s = snapshot(cfg["time"], cfg["dni"])
+    if cfg.get("optics") == "joint-rect/1":
+        from ..hami_shadow import ENGINEERING
+        s.model.review = ENGINEERING
+        s = replace(s,signature=key(np.array([s.signature,str(ENGINEERING)])))
     if cfg["unavailable"]:
         unknown = set(cfg["unavailable"]) - set(s.kks)
         if unknown:
@@ -85,7 +96,7 @@ def dual(s, sc, pose, on, flow, outlets):
     az, z = pose[idx[0]]
     second = 206.0 if z <= 200 else 194.0
     fixed = on & ~active
-    background = incident(beams(s, pose), g, fixed)
+    background = incident(beams(s, pose, on=fixed), g, fixed)
     limit = sc.grid(g, s.model.rec, means(outlets), flow)
     residual = sc.work * limit - background
     capacity = branch_caps(flow) - heat(background, g)[PATH_INDEX].sum(axis=1)
@@ -95,7 +106,7 @@ def dual(s, sc, pose, on, flow, outlets):
     for i, h in enumerate((z, second)):
         test = pose.copy()
         test[idx, 1] = h
-        b = beams(s, test, idx)
+        b = beams(s, test, idx, on=fixed | active)
         response[:, i] = b.grouped(g, np.arange(len(idx)), len(idx)) / 1000.0
     keep = response.max(axis=1).sum(axis=0) >= residual - 1.0e-8
     energy = (
@@ -110,7 +121,7 @@ def dual(s, sc, pose, on, flow, outlets):
     refined[idx[sol.choice == 1], 1] = second
     mask = fixed.copy()
     mask[idx] = sol.choice >= 0
-    b = beams(s, refined)
+    b = beams(s, refined, on=mask)
     grid = incident(b, g, mask)
     power = heat(grid, g)
     t = salt_temperatures(power, flow)
@@ -133,10 +144,10 @@ def solve_plan(cfg, sc, progress=lambda msg: None, *, force=False):
             p.name: sha(p)
             for p in [
                 Path(__file__),
-                *(ROOT / "src/cspaps/hami_v3").glob("*.py"),
+                *(Path(__file__).resolve().parents[1] / "hami_v3").glob("*.py"),
                 *(
-                    ROOT / "src/cspaps" / f
-                    for f in ("hami.py", "hami_study.py", "receiver.py", "optics.py", "sun.py")
+                    Path(__file__).resolve().parents[1] / f
+                    for f in ("hami.py", "hami_study.py", "receiver.py", "optics.py", "sun.py", "hami_shadow.py", "shading.py")
                 ),
             ]
         }

@@ -77,7 +77,7 @@ def base_scene(identifier, s, sc, cfg, knots, trans, clouds, shape, origin):
         cfg=cfg,
         clock="Asia/Shanghai",
         north="近似真北 · 顺时针",
-        receiver=dict(radius=rec.radius, bottom=rec.bottom, height=rec.height),
+        receiver=dict(radius=rec.radius, bottom=rec.bottom, height=rec.height, absorptivity=float(s.grids[0].alpha[0])),
         grid=list(s.grids[0].shape),
         unit="incident kW/m2",
         check=sc.check,
@@ -104,7 +104,7 @@ def base_scene(identifier, s, sc, cfg, knots, trans, clouds, shape, origin):
 
 
 def control(s, pose, on, label, reason, q):
-    b = beams(s, pose)
+    b = beams(s, pose, on=on)
     return dict(
         plan=key(pose, on),
         mask_id=key(on),
@@ -114,6 +114,8 @@ def control(s, pose, on, label, reason, q):
         on=encoded(on, "u1"),
         pose=encoded(pose),
         q=encoded(q),
+        visibility=encoded(b.visibility.combined) if b.visibility else None,
+        towerShadow=encoded(b.visibility.tower) if b.visibility else None,
         sigma=encoded(b.sigma),
         power=encoded(b.power),
     )
@@ -331,7 +333,7 @@ def publish(root, model, tic, *, before_publish=None):
     return metadata
 
 
-def run(request, notify=print, *, identifier=None, name=None, reference=None):
+def run(request, notify=print, *, identifier=None, name=None, reference=None, frozen=None):
     tic = time.perf_counter()
     identifier = safe_id(identifier or new_id())
     root = folder_for(identifier)
@@ -351,7 +353,7 @@ def run(request, notify=print, *, identifier=None, name=None, reference=None):
         ):
             raise ValueError("基准点与当前计算输入不一致")
         bank = prepare(plan, cfg, notify)
-        records, obs = analyze(bank, notify)
+        records, obs = analyze(bank, notify, frozen=frozen)
         notify("封存共同初态、预测与执行时间轴")
         model = pack(identifier, bank, records, obs)
         model["case"] = name

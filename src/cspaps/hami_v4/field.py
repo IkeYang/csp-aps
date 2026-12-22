@@ -126,7 +126,7 @@ def candidates(plan, cfg):
         on[spare] = True
         data.append(Control("boost", on, pose.copy(), "预排云下补投 E1"))
     g = s.grids[2]
-    base = beams(s, pose)
+    base = beams(s, pose, on=initial)
     own = np.flatnonzero(g.panel == 0)
     L = plan.sc.grid(g, s.model.rec, means(plan.temp), plan.flows)
     k = own[np.argmin(plan.sc.check * L[own] - plan.q[2][own])]
@@ -211,6 +211,23 @@ def project(b, idx, scale, grids):
     return np.concatenate([incident(part, g) for g in grids])
 
 
+def delta_indices(before, after, old_on, new_on, old_pose, new_pose):
+    """Include unmoved peers whose power changes when a blocker moves."""
+    changed = np.any(old_pose != new_pose, axis=1) | (before.power != after.power)
+    return np.flatnonzero(old_on & (~new_on | changed)), np.flatnonzero(new_on & (~old_on | changed))
+
+
+def audit_points(plan, actions):
+    """Shared, zero-area spatial support across all weather knots and actions."""
+    from ..hami_v3.witness import points
+    from ..receiver import surface_point
+
+    rec = plan.s.model.rec
+    targets = np.unique(np.concatenate([a.pose[a.on] for a in actions]), axis=0)
+    return points(rec, plan.sc, aims=surface_point(rec, *targets.T),
+                  grids=plan.s.grids, fields=plan.q)
+
+
 def prepare(plan, cfg, notify=lambda msg: None, *, fixed=None):
     s = plan.s
     sc = plan.sc
@@ -219,10 +236,12 @@ def prepare(plan, cfg, notify=lambda msg: None, *, fixed=None):
     size = len(s.grids[0].panel)
     rec = s.model.rec
     shapes = [sc.shape(g.panel, (g.cell_z - rec.bottom) / rec.height) for g in s.grids]
-    shape = np.concatenate(shapes)
-    panel = np.concatenate([g.panel for g in s.grids])
-    full = np.concatenate(plan.q)
-    be = beams(s, plan.pose)
+    audit = audit_points(plan, actions)
+    grids = (*s.grids, audit)
+    shape = np.concatenate([*shapes, sc.shape(audit.panel, audit.u)])
+    panel = np.concatenate([g.panel for g in grids])
+    be = beams(s, plan.pose, on=plan.on)
+    full = np.concatenate([*plan.q, incident(be, audit, plan.on)])
     online = np.flatnonzero(plan.on)
     nk = len(sky.knots)
     estimate = (nk * len(full) * 8 * (5 + len(actions)) + len(s.kks) * nk * 8) / 2**30
@@ -230,7 +249,7 @@ def prepare(plan, cfg, notify=lambda msg: None, *, fixed=None):
     notify("逐镜计算云影与三级网格")
 
     def shadow(light):
-        return full - project(be, online, 1 - light, s.grids)
+        return full - project(be, online, 1 - light, grids)
 
     with ThreadPoolExecutor(workers()) as pool:
         q = np.maximum(0, np.array(list(pool.map(shadow, sky.trans))))
@@ -242,6 +261,20 @@ def prepare(plan, cfg, notify=lambda msg: None, *, fixed=None):
             # Nearby cuts are nested. Only the newly withdrawn mirrors require a new pass.
             if a == 0:
                 field = q
+            elif getattr(s.model, "review", None) and c.on.any():
+                # Pose changes also change blockers. Recompute the joint
+                # scene, then project all affected mirrors (including peers).
+                end = beams(s, c.pose, on=c.on)
+                remove, add = delta_indices(be, end, plan.on, c.on, plan.pose, c.pose)
+                def difference(light):
+                    return project(end, add, light, grids)-project(be, remove, light, grids)
+                field = np.maximum(0, q+np.array(list(pool.map(difference,sky.trans))))
+                if sc.table:
+                    # A sub-ulp subtraction residue must never decide zero
+                    # capacity. Re-form those positions from positive beams.
+                    off = sum(len(g.panel) for g in s.grids)
+                    for n, light in enumerate(sky.trans):
+                        field[n,off:] = incident(end,audit,light*c.on)
             elif not c.on.any():
                 # Subtracting the entire field leaves rounding noise in empty
                 # cells. An empty mask has exactly zero incident power.
@@ -256,15 +289,15 @@ def prepare(plan, cfg, notify=lambda msg: None, *, fixed=None):
                 remove = np.flatnonzero(start & (~c.on | changed))
                 add = np.flatnonzero(c.on & (~start | changed))
                 end = beams(s, c.pose) if changed.any() else be
-                subtraction = project(be, remove, np.ones(s.n), s.grids)
-                addition = project(end, add, np.ones(s.n), s.grids)
+                subtraction = project(be, remove, np.ones(s.n), grids)
+                addition = project(end, add, np.ones(s.n), grids)
 
                 def delta(light):
                     return (
                         addition
                         - subtraction
-                        + project(be, remove, 1 - light, s.grids)
-                        - project(end, add, 1 - light, s.grids)
+                        + project(be, remove, 1 - light, grids)
+                        - project(end, add, 1 - light, grids)
                     )
 
                 field = np.maximum(0, prior + np.array(list(pool.map(delta, sky.trans))))
@@ -291,6 +324,7 @@ def prepare(plan, cfg, notify=lambda msg: None, *, fixed=None):
         panel=panel[valid],
         shape=shape[valid],
         lookup=valid,
+        witness=audit,
         shape0=shapes[0],
         q=compact,
         display=np.stack([a[0] for a in controls]),
@@ -307,4 +341,6 @@ def locate(bank, index):
         if i < len(g.panel):
             return dict(grid="×".join(map(str, g.shape[::-1])), mesh=j, **location(g, i))
         i -= len(g.panel)
+    if hasattr(bank, "witness") and i < len(bank.witness.panel):
+        return dict(grid="独立检查点", mesh=len(bank.s.grids), **location(bank.witness, i))
     raise IndexError(index)

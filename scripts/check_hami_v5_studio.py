@@ -24,6 +24,12 @@ def main():
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--wait", type=float, default=7200.)
     parser.add_argument("--pause-resume", action="store_true")
+    parser.add_argument("--branch", default="aps")
+    parser.add_argument("--focus-id", help="工程镜号，保留前导零")
+    parser.add_argument("--receiver-cell", type=int, help="显示格索引，不接受独立精核点号")
+    parser.add_argument("--layer", choices=("margin", "material", "fd", "afd", "ratio"), default="material")
+    parser.add_argument("--salt-paths", action="store_true")
+    parser.add_argument("--rays", type=json.loads, help="与任务表单同构的光路设置 JSON")
     args = parser.parse_args()
     root = args.directory
     root.mkdir(parents=True, exist_ok=True)
@@ -36,9 +42,14 @@ def main():
 
     source = load("/cases/" + args.case)
     config = load("/config")
-    options = dict(case=args.case, sha=source["sha"], mode=args.mode, quality=args.quality, branch="aps",
+    options = dict(case=args.case, sha=source["sha"], mode=args.mode, quality=args.quality, branch=args.branch,
                    duration=args.duration, fps=args.fps, speed=args.speed, start=args.start,
                    style="custom", cameras=args.cameras.split(","), path=[])
+    options.update(focusId=args.focus_id, receiverCell=args.receiver_cell, layer=args.layer,
+                   saltPaths=args.salt_paths)
+    if args.rays is not None:
+        options["rays"] = args.rays
+    (root / "options.json").write_text(json.dumps(options, ensure_ascii=False, indent=2), encoding="utf-8")
     first = load("/status", observed)
     pause_trace = []
 
@@ -96,7 +107,7 @@ def main():
                 pause_trace[-1]["resume"] = resumed
                 time.sleep(1.)
                 continue
-            if st["state"] in ("complete", "paused", "failed"):
+            if st["state"] in ("complete", "paused", "failed", "stopped"):
                 break
             time.sleep(5.)
     after = load("/status", observed)
@@ -105,6 +116,7 @@ def main():
     elapsed = time.monotonic() - start
     checks = dict(
         renderComplete=st["state"] == "complete",
+        pauseConfirmed=not args.pause_resume or bool(pause_trace and pause_trace[-1].get("resume")),
         archiveMatched=(st["sha"] == source["sha"] and st.get("terrainSha") == source["geometry"]["farTerrain"]["sha"]),
         continuous=all(x["session"] == first["virtual"]["session"] and x["input"] == "good" for x in active)
         and after["virtual"]["seq"] - first["virtual"]["seq"] >= int(elapsed) - 2

@@ -45,16 +45,75 @@ def checked_run(run,target):
         if Path(name).name!=name or digest(file)!=expected: raise ValueError("案例摘要不匹配 "+run+"/"+name)
         copy_file(file,target/name)
 
+def sample_build(stage, *, with_vendor=False):
+    """Allowlist the distributable test fixture. Never traverse any run or local layout."""
+    for path in (ROOT / "src/cspaps").rglob("*.py"):
+        if not path.is_symlink() and path.is_file():
+            copy_file(path, stage / path.relative_to(ROOT))
+    for name in ("hami", "twin", "twin5"):
+        for path in (ROOT/"src/cspaps/data"/name).iterdir():
+            if path.suffix in {".js",".css",".svg",".html",".woff2"} and not path.is_symlink():
+                copy_file(path, stage / path.relative_to(ROOT))
+    for name in ("sample.yaml", "afd_presets.yaml", "scales.json", "terrain.json"):
+        path = ROOT / "src/cspaps/data/twin5" / name
+        copy_file(path, stage / path.relative_to(ROOT))
+    # No directory-wide JSON/CSV glob here. An operator may have put a
+    # workbook export or an unapproved local table next to a public template.
+    fixtures = {
+        "hami_v3": ("S3-P3.yaml", "afd_presets.yaml", "approved_table_template.csv", "profile_example.csv"),
+        "hami_v4": ("afd-fixed.json","afd-sweep.json","custom-cloud.json","execution-ui.json","execution.json",
+                    "film-paced.json","film-preview.json","film-slew.json","film.json","release.json"),
+        "hami_v5": ("lessons.json", "reference.json"),
+    }
+    for family,names in fixtures.items():
+        for filename in names:
+            path = ROOT / "cases" / family / filename
+            copy_file(path, stage / path.relative_to(ROOT))
+    for name in ("cases/hami_phase1/case.yaml","tests/conftest.py","README.md","pyproject.toml",
+                 "docs/HAMI-INPUTS.md","docs/HAMI-V3.md","docs/HAMI-V4.md","docs/HAMI-V5.md"):
+        copy_file(ROOT/name,stage/name)
+    for group in ("scripts","tests"):
+        for file in (ROOT/group).glob("*hami*"):
+            if file.suffix in {".py",".sh",".cjs"} and not file.is_symlink():
+                copy_file(file,stage/group/file.name)
+    if with_vendor:
+        for name in ("linux-cp311","blender-cp311","gpu-cp311"):
+            copy_file(V4/"delivery"/(name+".txt"),stage/"vendor"/(name+".txt"))
+        for name in ("wheels","gpu-wheels","blender-wheels"):
+            copy_tree(V4/"delivery"/name,stage/"vendor"/name)
+    install = "bash scripts/install_hami_v5.sh" if with_vendor else 'python -m pip install -e ".[dev]"'
+    (stage/"DELIVERY-NOTES.md").write_text(
+        "# APS 合成功能样例 · 无工程档\n\n    sha256sum -c SHA256SUMS\n    "+install+
+        "\n    bash scripts/run_hami_v5.sh --synthetic --port 8776 --state results/demo --start 10:45:00"
+        "\n\nhttp://127.0.0.1:8776/  详见 docs/HAMI-INPUTS.md。仅限研究。"
+        "\n\n离线依赖面向 Linux x86_64、Python 3.11，需有 venv、FFmpeg、ffprobe 和中文系统字体。"
+        "镜表复核工具所需 openpyxl 和 DWG 读取工具另装。浏览器验收脚本另需 Node 和 Playwright。\n",encoding="utf-8")
+    checks=[f"{digest(p)}  {p.relative_to(stage).as_posix()}" for p in sorted(stage.rglob("*")) if p.is_file()]
+    (stage/"SHA256SUMS").write_text("\n".join(checks)+"\n",encoding="utf-8")
+    write(stage/"delivery-manifest.json",dict(version="hami-fixture/1",dataset="synthetic",staging=False,
+          files=len(checks),prebuiltRuns=[],renderJobs=[],runs=[],sha256=digest(stage/"SHA256SUMS"),
+          vendor=with_vendor,safety="no field commands, synthetic input only"))
+
+
 def build(stage, *, staging=False):
     for name in ("src/cspaps","cases/hami_phase1","cases/hami_v3","cases/hami_v4","cases/hami_v5"):
         copy_tree(ROOT/name,stage/name)
     for path in (ROOT/"scripts").glob("*hami*"):
         if path.suffix in {".py",".sh",".cjs"}: copy_file(path,stage/"scripts"/path.name)
+    copy_file(ROOT/"tests/conftest.py",stage/"tests/conftest.py")
     for path in (ROOT/"tests").glob("*hami*.py"): copy_file(path,stage/"tests"/path.name)
     for path in (ROOT/"docs").glob("HAMI*.md"): copy_file(path,stage/"docs"/path.name)
     for name in ("README.md","pyproject.toml",".gitignore"): copy_file(ROOT/name,stage/name)
+    # The high-resolution audit cells are a separate, read-only attachment.
+    # Omit both when unavailable. Do not reconstruct them from the display grid.
+    for asset in ("source.json", "B112.csv.gz"):
+        check = V4 / "validation/receiver" / asset
+        if check.is_file():
+            copy_file(check, stage / check.relative_to(ROOT))
     copy_tree(ROOT/"results/hami_v3/B00-original",stage/"results/hami_v3/B00-original")
     copy_tree(ROOT/"results/hami_v3/cases/B00",stage/"results/hami_v3/cases/B00")
+    copy_tree(ROOT/"results/hami_v3/static/B-S3-P0",stage/"results/hami_v3/static/B-S3-P0")
+    copy_file(V4/"showcase.json",stage/"results/hami_v4/showcase.json")
     for run in sorted(RUNS.difference(examples.PREBUILT)):
         checked_run(run,stage/"results/hami_v4/runs"/run)
     for run in examples.PREBUILT:
@@ -205,11 +264,19 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out",type=Path,default=OUT/"Hami-APS-V5-engineering.zip")
     ap.add_argument("--staging",action="store_true",help="在完整验收前为隔离安装检查创建临时包")
+    ap.add_argument("--sample",action="store_true",help="只打包合成样例与测试")
+    ap.add_argument("--with-vendor",action="store_true",help="为合成样例加入本机已有的授权离线依赖")
     args=ap.parse_args(); args.out.parent.mkdir(parents=True,exist_ok=True)
+    if args.with_vendor and not args.sample:
+        ap.error("--with-vendor 仅用于 --sample")
+    if args.sample and (args.staging or args.out.exists() or args.out.resolve()==(OUT/"Hami-APS-V5-engineering.zip").resolve()):
+        ap.error("合成包须指定新的独立 --out 路径且不可混合 --staging")
     if args.staging and args.out.resolve()==(OUT/"Hami-APS-V5-engineering.zip").resolve():
         ap.error("临时包须指定独立 --out 路径")
     with tempfile.TemporaryDirectory(prefix="hami-v5-delivery-",dir=args.out.parent) as temp:
-        stage=Path(temp)/"Hami-APS-V5"; stage.mkdir(); build(stage,staging=args.staging)
+        stage=Path(temp)/"Hami-APS-V5"; stage.mkdir()
+        if args.sample: sample_build(stage,with_vendor=args.with_vendor)
+        else: build(stage,staging=args.staging)
         tmp=args.out.with_suffix(args.out.suffix+".partial"); tmp.unlink(missing_ok=True)
         with ZipFile(tmp,"w",allowZip64=True,compresslevel=5) as archive:
             for file in sorted(p for p in stage.rglob("*") if p.is_file()):

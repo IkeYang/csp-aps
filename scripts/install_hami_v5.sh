@@ -44,4 +44,8 @@ if [[ -d results/hami_v5/prebuilt/render-jobs ]]; then
     if [[ ! -e "$target/status.json" ]]; then cp -a "$source" "$target"; fi
   done
 fi
-echo "安装完成。执行 bash scripts/run_hami_v5.sh --port 8766 --state results/hami_v5/runtime"
+if [[ -e delivery-manifest.json ]] && .aps-v5/bin/python -c 'import json,sys; sys.exit(json.load(open("delivery-manifest.json")).get("dataset")!="synthetic")'; then
+  echo "合成示例已安装。执行 bash scripts/run_hami_v5.sh --synthetic --port 8776 --state results/demo --start 10:45:00"
+else
+  echo "安装完成。执行 bash scripts/run_hami_v5.sh --port 8766 --state results/hami_v5/runtime"
+fi

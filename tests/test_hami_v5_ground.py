@@ -9,7 +9,7 @@ from cspaps.hami_v4.exchange import decoded
 from cspaps.hami_v4.sky import transmission
 from cspaps.hami_v5 import catalog, ground
 from cspaps.hami_v5.forecast import Forecast, PREVIEWS
-from cspaps.hami_v5.model import DayModel
+from cspaps.hami_v5.model import DayModel, SAMPLE
 
 
 def _grid(g):
@@ -67,6 +67,7 @@ def test_cloud_placement_is_the_initial_enu_centre_and_bearing_is_clockwise(head
 
 @pytest.mark.parametrize("code,at", [("A", 60), ("B", 75), ("B", 104), ("SIM-BROKEN", 91.25),
                                     ("SIM-WIDE", 56), ("SIM-LOCAL", 86), ("M", 142.28125)])
+@pytest.mark.hami_archive
 def test_each_archive_uses_its_physical_clock_and_all_engineering_positions(code, at):
     archive = catalog.scene(code)
     raw = catalog.frame(code, "aps", at)
@@ -90,6 +91,7 @@ def test_each_archive_uses_its_physical_clock_and_all_engineering_positions(code
     json.dumps(raw, allow_nan=False)
 
 
+@pytest.mark.hami_archive
 def test_clouds_do_not_move_when_mirrors_are_removed():
     rows = [catalog.frame("B", mode, 83, side) for mode, side in
             (("aps", "before"), ("aps", "after"), ("conservative", "after"), ("hold", "after"))]
@@ -103,7 +105,8 @@ def test_clouds_do_not_move_when_mirrors_are_removed():
     assert rows[2]["ground"]["shadedActive"] < first["ground"]["shadedActive"]
 
 
-@pytest.mark.parametrize("code", ["B", "EARLY", "M", "SIM-CLEAR", "SIM-WIDE", "SIM-BROKEN"])
+@pytest.mark.parametrize("code", ["B", "EARLY", *(pytest.param(k,marks=pytest.mark.hami_archive)
+                          for k in ("M", "SIM-CLEAR", "SIM-WIDE", "SIM-BROKEN"))])
 def test_sector_history_matches_weather_and_thumbnail_frame_clock(code):
     data = catalog.info(code)
     record = data["groundHistory"]
@@ -121,6 +124,7 @@ def test_sector_history_matches_weather_and_thumbnail_frame_clock(code):
         np.testing.assert_array_equal(_grid(g)[::4, ::4], _grid(tile))
 
 
+@pytest.mark.hami_archive
 def test_early_clearing_replays_six_seconds_and_frozen_action_trial():
     info = catalog.info("EARLY")
     assert info["operation"]["early"] == 6
@@ -137,7 +141,7 @@ def test_early_clearing_replays_six_seconds_and_frozen_action_trial():
 
 def test_future_map_uses_forecast_weather_not_unobserved_early_edge():
     model = DayModel()
-    start = 13*3600 + 42*60
+    start = model.start if SAMPLE else 13*3600 + 42*60
     weather = model.weather({"weather": "break", "pump": "slow", "early": 6}, since=start)
     issue = start + 46
     times = issue + np.asarray(PREVIEWS)
@@ -164,6 +168,7 @@ def test_future_map_uses_forecast_weather_not_unobserved_early_edge():
         solver.preview(trial, 10)
 
 
+@pytest.mark.hami_archive
 def test_blender_weather_is_bound_to_the_same_advanced_clock_and_verified_run():
     from cspaps.hami_v5 import film_dni
 
@@ -187,12 +192,16 @@ def test_web_and_engineering_film_share_dni_and_flux_palettes():
 
     from cspaps.hami_v5 import film_dni
 
-    js = (Path(__file__).resolve().parents[1]/"src/cspaps/data/twin5/scene5.js").read_text()
+    web = Path(__file__).resolve().parents[1]/"src/cspaps/data/twin5"
+    palette = json.loads((web/"scales.json").read_text())
+    assert "const {ramps,scales}=HamiColorBook" in (web/"scene5.js").read_text()
     for key, colors, limit in (("dni", film_dni.STOPS, film_dni.MAX_DNI),
                                ("fd", film_dni.FD_STOPS, film_dni.MAX_FD)):
-        encoded = re.search(rf"\b{key}:(\[\[.*?\]\]),", js)[1]
-        assert json.loads(encoded.replace(",.", ",0.").replace("[.", "[0.")) == colors
-        assert f"{key}:[0,{limit}]" in js
+        assert palette["ramps"][key] == colors
+        assert palette["scales"][key] == [0,limit]
+    assert film_dni.rgb("margin",[-50,-10,0,20,70,137.5,200]).tolist() == [
+        [174,17,53],[255,76,78],[255,201,101],[150,233,200],[30,187,190],[28,104,161],[15,47,83]]
+    assert film_dni.rgb("margin",np.nan).tolist()==palette["missing"]
 
 
 def test_receiver_film_preserves_east_to_west_panel_order_and_elevation():
@@ -211,6 +220,7 @@ def test_receiver_film_preserves_east_to_west_panel_order_and_elevation():
             film_dni.flux_image(fd, grid, 16)
 
 
+@pytest.mark.hami_archive
 def test_film_identifies_requests_effect_and_only_compares_feasible_runs():
     from cspaps.hami_v5.film_dni import _headline
 

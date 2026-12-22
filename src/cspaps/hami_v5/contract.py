@@ -184,7 +184,7 @@ class FileFeed:
 
 def file_frame(value, status):
     healthy = status["state"] == "good"
-    values = value["values"] if value is not None else {}
+    values = value["values"] if healthy and value is not None else {}
     kind = value["source"] if value else None
     return dict(
         schema=FRAME_SCHEMA,

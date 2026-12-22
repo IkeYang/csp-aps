@@ -317,7 +317,7 @@ def simulate(bank, env, start, end, initial, temp, events, *, details=True):
                     "last_" + name: final if np.isfinite(final) else None,
                 }
             )
-        overheat, start_heat, end_heat = duration(t, hot.max(axis=1) - SALT_OUTLET_DESIGN_C)
+        overheat, start_heat, end_heat = duration(t, hot - SALT_OUTLET_DESIGN_C)
         summary.update(
             reasons=reasons,
             first_location=first_id,
@@ -354,10 +354,10 @@ def simulate(bank, env, start, end, initial, temp, events, *, details=True):
             and start_heat is not None
             and start_heat <= summary["first"] + 1.0e-8
         ):
-            h = int(np.searchsorted(t, start_heat, side="right"))
-            summary["first_constraint"] = (
-                "W8" if hot[min(h, len(t) - 1)].argmax() == 0 else "E8"
-            ) + " 出口温度"
+            # Use the first root, not the hotter outlet at the next sample.
+            starts = [duration(t, values - SALT_OUTLET_DESIGN_C)[1] for values in hot.T]
+            branch = min((v, i) for i, v in enumerate(starts) if v is not None)[1]
+            summary["first_constraint"] = ("W8", "E8")[branch] + " 出口温度"
         elif not passed and (idx >= 0 and not valid[idx]):
             summary["first_constraint"] = "状态有效域"
         else:

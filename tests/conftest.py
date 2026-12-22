@@ -41,3 +41,47 @@ def small_case():
 @pytest.fixture
 def example_case():
     return load_case(ROOT / "cases" / "example.yaml")
+
+
+def pytest_addoption(parser):
+    parser.addoption("--hami-data", choices=("auto", "sample", "full"), default="auto",
+                     help="哈密测试资料。full 强制真实本地包，sample 强制隔离合成数据")
+
+
+def pytest_configure(config):
+    """Select an explicit dataset before collection imports V3/V4 path constants."""
+    import os
+    from tempfile import TemporaryDirectory
+    from cspaps.hami_v5.synthetic import ensure, environment
+    config.addinivalue_line("markers", "hami_archive: numerical fingerprint of the private sealed Hami archive")
+    selection = config.getoption("--hami-data")
+    v4 = Path(os.getenv("HAMI_V4_OUT",ROOT/"results/hami_v4"))
+    v3 = Path(os.getenv("HAMI_V3_OUT",ROOT/"results/hami_v3"))
+    required = [v4/"days/DAY-20261219-010636-684dee/schedule.zip",
+                v4/"days/DAY-20261219-010636-684dee/schedule.sha.json",
+                v3/"B00-original/static.npz", v3/"B00-original/replay.npz",
+                v3/"cases/B00/cases/hami_phase1/layout.csv",
+                v3/"cases/B00/cases/hami_phase1/kks_map.csv",
+                v4/"showcase.json",v3/"static/B-S3-P0/static.npz",
+                ROOT/"results/hami_v5/prebuilt/examples/runs/V5-EARLY6/manifest.json"]
+    missing = [p.name for p in required if not p.is_file()]
+    if selection == "full" and (missing or os.getenv("HAMI_V5_SYNTHETIC")):
+        raise pytest.UsageError("完整包模式要求本地资料和封存案例，缺失或示例环境 " + ", ".join(missing))
+    config.hami_sample = selection == "sample" or (selection == "auto" and len(missing) == len(required))
+    if config.hami_sample:
+        folder = TemporaryDirectory(prefix="hami-test-")
+        config.add_cleanup(folder.cleanup)
+        root = Path(folder.name)/"data"
+        ensure(root)
+        env = pytest.MonkeyPatch()
+        config.add_cleanup(env.undo)
+        for name,value in environment(root).items():
+            env.setenv(name, value)
+
+
+def pytest_collection_modifyitems(config, items):
+    if config.hami_sample:
+        private = pytest.mark.skip(reason="依赖哈密本地封存数值或原案例版本，使用 --hami-data=full 验证")
+        for item in items:
+            if item.get_closest_marker("hami_archive"):
+                item.add_marker(private)

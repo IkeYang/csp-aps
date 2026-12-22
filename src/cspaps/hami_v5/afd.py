@@ -102,7 +102,7 @@ def trial_settings(request, source):
             or len(request["flow"]) != 2 or any(type(v) not in (int, float) for v in request["flow"])):
         raise ValueError("请填写晴空 DNI 与两路初始流量")
     base = source.data["cfg"]
-    cfg = dict(base, **checked(request["cfg"]), source="synthetic", csv="", initial="steady",
+    cfg = dict(base, **checked(request["cfg"]), optics="joint-rect/1", source="synthetic", csv="", initial="steady",
                weather=request["weather"], pump=request["pump"], dni=request["dni"],
                flow=request["flow"], dispatch="E1", mode="dual")
     return normalize(cfg)[0]

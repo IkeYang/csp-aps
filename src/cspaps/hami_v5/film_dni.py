@@ -1,6 +1,9 @@
 """V5 engineering cut. Match the archived optical frame, including weather phase."""
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import numpy as np
 from PIL import Image, ImageDraw
 
@@ -9,13 +12,22 @@ from ..hami_v4.exchange import decoded
 from .ground import distribution
 
 
-# Keep colour stops in sync with Twin5Core.ramps.dni. A test compares the two.
-STOPS = [[0, 19, 34, 74], [.2, 34, 85, 158], [.36, 25, 162, 197], [.5, 76, 211, 190],
-         [.67, 255, 218, 116], [.83, 250, 146, 73], [1, 220, 70, 63]]
-MAX_DNI = 1200
-FD_STOPS = [[0, 9, 28, 53], [.2, 22, 82, 150], [.39, 25, 182, 201], [.58, 255, 213, 101],
-            [.76, 255, 113, 42], [.91, 241, 61, 61], [1, 255, 232, 225]]
-MAX_FD = 1100
+COLOR_BOOK = json.loads((Path(__file__).resolve().parents[1]/"data/twin5/scales.json").read_text(encoding="utf8"))
+STOPS = COLOR_BOOK["ramps"]["dni"]
+MAX_DNI = COLOR_BOOK["scales"]["dni"][1]
+FD_STOPS = COLOR_BOOK["ramps"]["fd"]
+MAX_FD = COLOR_BOOK["scales"]["fd"][1]
+
+
+def rgb(layer, values):
+    points=np.asarray(COLOR_BOOK["ramps"][layer])
+    lo,hi=COLOR_BOOK["scales"][layer]
+    data=np.asarray(values,float)
+    unit=(data-lo)/(hi-lo)
+    channels=np.stack([np.interp(unit,points[:,0],v) for v in points[:,1:].T],axis=-1)
+    return np.where(np.isfinite(data)[...,None],np.floor(channels+.5),COLOR_BOOK["missing"]).astype(np.uint8)
+
+
 BRANCH_LABEL = dict(aps="动态 APS", hold="保持原镜单", fixed="固定动作", conservative="模拟保守", recorded="虚拟采样")
 _points = np.asarray(STOPS)
 LUT = np.column_stack([np.interp(np.arange(MAX_DNI + 1) / MAX_DNI, _points[:, 0], channel)
@@ -82,8 +94,8 @@ def flux_image(values, grid, width):
     fd = np.asarray(values).reshape(grid)
     if not np.isfinite(fd).all() or (fd < 0).any():
         raise ValueError("影片热流记录无效")
-    rgb = FD_LUT[np.floor(np.clip(fd[::-1], 0, MAX_FD) + .5).astype(int)]
-    return Image.fromarray(rgb).resize((width, round(width / 4)), Image.Resampling.BILINEAR)
+    colors = rgb("fd",fd[::-1])
+    return Image.fromarray(colors).resize((width, round(width / 4)), Image.Resampling.NEAREST)
 
 
 def _headline(data, row):
@@ -173,7 +185,7 @@ def draw_ground(image, scene, row):
     _history(pen, scene.data, row)
     pen.box(1500, 138, 366, 196, r=15)
     pen.text(1522, 171, "16 屏 FD", 24, WHITE, True)
-    pen.text(1844, 171, "0–1,100 kW/m²", 20, SUB, anchor="rm")
+    pen.text(1844, 171, f"0–{MAX_FD:,}+ kW/m²", 20, SUB, anchor="rm")
     flux = flux_image(sample["fd"], scene.data["grid"], width)
     image.paste(flux, (round(1522*scale), round(201*scale)))
     for i in range(1, 16):
@@ -190,7 +202,7 @@ def draw_ground(image, scene, row):
     bar = Image.fromarray(LUT[None]).resize((width, max(4, round(scale * 8))))
     image.paste(bar, (round(1522*scale), round(769*scale)))
     pen.text(1522, 799, "0", 18, SUB, mono=True)
-    pen.text(1844, 799, "1,200+ W/m²", 18, SUB, anchor="rm")
+    pen.text(1844, 799, f"{MAX_DNI:,}+ W/m²", 18, SUB, anchor="rm")
     pen.line([(1522, 825), (1844, 825)], "#475761", 1)
     pen.text(1522, 863, "镜位均值", 22, SUB)
     pen.text(1844, 863, number(field["mean"], 1) + " W/m²", 26, TEAL, True, anchor="rm")

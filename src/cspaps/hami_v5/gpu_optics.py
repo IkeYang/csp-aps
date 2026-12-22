@@ -71,6 +71,7 @@ class Projector:
             k = min(4, cp.cuda.runtime.getDeviceCount())
             self.cp = cp
             self.code = cp.RawKernel(KERNEL, "flux", options=("--std=c++11",))
+            self.point_code = cp.RawKernel(POINT_KERNEL, "points")
             usable = []
             for d in range(k):
                 with cp.cuda.Device(d):
@@ -123,6 +124,42 @@ class Projector:
                 out.append(z.sum(axis=1, dtype=cp.float64).get())
             return tuple(out)
 
+    def witness(self, grid, b, on):
+        cpu = lambda: incident(b,grid,on)
+        if not self.enabled or np.count_nonzero(on) < 480:
+            return cpu()
+        try:
+            n = self.devices.get_nowait()
+        except queue.Empty:
+            return cpu()
+        try:
+            cp = self.cp
+            ix = np.flatnonzero(on & (b.power>0))
+            if not len(ix):
+                return np.zeros(len(grid.panel))
+            inv = .5 / b.sigma[ix]**2
+            groups = (len(ix)+TILE-1)//TILE
+            with cp.cuda.Device(n):
+                arrs = tuple(cp.asarray(np.ascontiguousarray(x,dtype=float)) for x in
+                             (b.aim[ix],b.t[ix],inv,b.power[ix]*inv/(np.pi*1000),grid.points,grid.normals))
+                out = cp.empty((len(grid.panel),groups),dtype=cp.float64)
+                self.point_code(out.shape,(32,),(*arrs,out,np.int32(len(ix))))
+                values = out.sum(axis=1).get()
+            if not np.isfinite(values).all():
+                raise ArithmeticError("独立点通量无效")
+            if (n,"points") not in self.checked:
+                error = float(np.max(abs(values-cpu())))
+                if error > 1.e-7:
+                    raise ArithmeticError("独立点 CPU / CUDA 不一致")
+                self.checked[n,"points"] = error
+            return values
+        except Exception:
+            self.enabled = False
+            LOG.warning("独立点 GPU 不可用，使用 CPU 直接投影",exc_info=True)
+            return cpu()
+        finally:
+            self.devices.put(n)
+
     def project(self, b, on, levels, *, fast=True):
         cpu = lambda: tuple(incident(b, self.grids[j], on) for j in levels)
         if not self.enabled or not fast or np.count_nonzero(on) < 480:
@@ -150,3 +187,25 @@ class Projector:
             return cpu()
         finally:
             self.devices.put(n)
+
+# Scattered, zero-area samples cannot use the regular azimuth × z CUDA
+# tiles. One warp per point × beam block. Use float64 even for the tails.
+POINT_KERNEL = r"""
+extern "C" __global__ void points(
+ const double *a, const double *t, const double *iv, const double *power,
+ const double *xyz, const double *nor, double *out, int count) {
+    int j = blockIdx.x, lane = threadIdx.x, first = blockIdx.y*256;
+    double sum = 0.;
+    for(int i = first+lane; i < min(count,first+256); i += 32) {
+        double tx=t[3*i],ty=t[3*i+1],tz=t[3*i+2];
+        double c = -tx*nor[3*j]-ty*nor[3*j+1];
+        if(c <= 0.) continue;
+        double x=xyz[3*j]-a[3*i], y=xyz[3*j+1]-a[3*i+1], z=xyz[3*j+2]-a[3*i+2];
+        double s=(x*tx+y*ty+z*tz);
+        x-=s*tx; y-=s*ty; z-=s*tz;
+        sum += c*power[i]*exp(-iv[i]*(x*x+y*y+z*z));
+    }
+    for(int s=16;s>0;s>>=1) sum+=__shfl_down_sync(0xffffffff,sum,s);
+    if(!lane) out[j*gridDim.y+blockIdx.y]=sum;
+}
+"""

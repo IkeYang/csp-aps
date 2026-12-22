@@ -49,7 +49,7 @@ def check_projection(m, gpu):
         p=m.target(t)
         vec,dni=m.solar(t)
         tr,*_=weather.sample(t)
-        b=beams(m.s,p.pose,vector=vec,dni=dni)
+        b=beams(m.s,p.pose,vector=vec,dni=dni,on=p.on,review=m.review)
         b.power*=tr
         exact = tuple(incident(b,m.s.grids[j],p.on) for j in range(3))
         mark=time.perf_counter()
@@ -57,7 +57,10 @@ def check_projection(m, gpu):
         elapsed=time.perf_counter()-mark
         errors=[float(np.max(np.abs(a-q))) for a,q in zip(exact,projected)]
         level=[float(np.max(q)) for q in projected]
-        assert max(errors) < GPU_MARGIN_KW / 2, errors
+        errors.append(float(np.max(abs(k.witness(m.witness,b,p.on)-incident(b,m.witness,p.on)))))
+        assert errors[-1]<1.e-7 and max(errors)<GPU_MARGIN_KW / 2,errors
+        if gpu and not k.enabled:
+            raise RuntimeError("GPU projection fell back to CPU")
         expected.append(dict(time=m.civil(t),maxErrorKw=errors,peakFD=level,cuda=k.enabled,elapsed=elapsed))
     t=13.7*3600+97
     base=m.target(t)
@@ -70,6 +73,7 @@ def check_projection(m, gpu):
     variant=m.variant(s,ctrl,(0,1,2))
     full=m.optical(t,ctrl,weather,(0,1,2))
     err=[float(np.max(np.abs(a-b))) for a,b in zip(variant.q,full.q)]
+    err.append(float(np.max(np.abs(variant.audit-full.audit))))
     assert max(err)<1e-8,err
     return dict(samples=expected,deltaErrorKw=err)
 
@@ -93,7 +97,7 @@ def check_forecasts(m, gpu):
                 assert all(m.s.sector[i]==0 for i in out["option"]["indices"]),out
             else:
                 assert out["state"] in ("hold","watch") and out.get("option") is None, out
-            previews={k:{str(offset):float(v.cold[offset]) for offset in (0,30,60,120,180)}
+            previews={k:{str(offset):float(v.cold[v.sample(offset)]) for offset in (0,30,60,120,180)}
                       for k,v in predictions.items() if v.valid}
             rows.append(dict(pump=pump,flow=seed.flow.tolist(),previews=previews,**out))
     finally:

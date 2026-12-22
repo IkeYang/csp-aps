@@ -62,7 +62,7 @@ def apply_schedule(cfg, sc, prev):
         on, pose = v["on"], v["pose"]
     if key(pose, on) != prev["plan_id"]:
         raise ValueError("实际镜单与计划点不匹配")
-    b = beams(s, pose)
+    b = beams(s, pose, on=on)
     q = incident(b, s.grids[0], on)
     load = heat(q, s.grids[0])
     temp = salt_temperatures(load, cfg["flow"])

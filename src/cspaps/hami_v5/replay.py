@@ -48,6 +48,9 @@ def read_capture(root, run_id=None, expected=None):
         raise ValueError("虚拟实时片段封存摘要不一致")
     with np.load(root / "frames.npz", allow_pickle=False) as handle:
         fields = {k: handle[k] for k in FIELDS}
+        for name in ("visibility","towerShadow"):
+            if name in handle:
+                fields[name] = handle[name]
     replay = Replay(data, fields, signature)
     first, last = replay.records[0], replay.records[-1]
     metadata = dict(session=data["session"], source="virtual", firstSeq=first["seq"], lastSeq=last["seq"],
@@ -78,6 +81,10 @@ class Replay:
             or any(fields[k].shape != sizes or (
                 k != "afd" and not np.isfinite(fields[k]).all()) for k, sizes in shapes.items())):
             raise ValueError("虚拟片段的镜位、采样网格或数据维度无效")
+        for name in ("visibility", "towerShadow"):
+            z = fields.get(name)
+            if z is not None and (z.shape != (t,n) or not np.isfinite(z).all() or (z < 0).any() or (z > 1).any()):
+                raise ValueError("片段遮挡数据不完整或超出比例范围")
         on = fields["on"]
         if (on.dtype != np.dtype(bool) or np.any(on & ~self.available)
             or np.any((fields["trans"] < 0) | (fields["trans"] > 1))
@@ -101,9 +108,28 @@ class Replay:
                 or data["controls"][str(i)] != {"count": r["online"], "plan": r["plan"]}):
                 raise ValueError("只支持同一会话内连续、有效的同源快照")
             q, afd = fields["fd"][i], fields["afd"][i]
-            if (abs(float(q.max()) - r["fd"]) > 1.e-6 or bool(np.isfinite(afd).all()) != r["valid"]
-                or (r["valid"] and abs(float((data["check"] * afd - q).min()) - r["left"]) > 1.e-6)):
+            # Older archives contain regular grid extrema only. With independent
+            # witnesses, validate BOTH channels and the governing live reading.
+            peak = float(q.max())
+            valid = bool(np.isfinite(afd).all())
+            gap = float((data["check"] * afd - q).min()) if valid else None
+            if (valid != r["valid"] or abs(peak - r.get("gridFD",r["fd"])) > 1.e-6
+                    or valid and abs(gap - r.get("gridMargin",r["left"])) > 1.e-6):
                 raise ValueError("片段热流网格与运行读数不一致")
+            point = r.get("witness")
+            if point:
+                if (not valid or not np.isfinite([point[k] for k in ("fd","afd","peak","margin","z_m","az_deg")]).all()
+                        or point["panel"] not in data["panels"] or point["fd"] < 0 or point["afd"] < 0
+                        or point["peak"] < point["fd"] or point["count"] < 1
+                        or abs(data["check"] * point["afd"] - point["fd"] - point["margin"]) > 1.e-6):
+                    raise ValueError("独立检查点与复核判据不一致")
+                governing = "witness" if point["margin"] < gap else "grid"
+                peak, gap = max(peak, point["peak"]), min(gap, point["margin"])
+                if r.get("governing") != governing:
+                    raise ValueError("片段主导判据不一致")
+            if (abs(peak - r["fd"]) > 1.e-6 or valid and abs(gap - r["left"]) > 1.e-6
+                    or not valid and r["left"] is not None):
+                raise ValueError("全场极值与运行读数不一致")
             self.controls[i] = on[i], fields["pose"][i], q
 
     def sun_for(self, action):
@@ -136,7 +162,9 @@ class Replay:
         r = f["record"]
         i = r["action"]
         clouds, phase = self.data["weatherStates"][i]
-        return dict(id=r["scene"], kind="recording", layout=self.data["layoutId"], seq=r["seq"],
+        review = dict(r["review"], fd64=encoded(f["fd"]), afd64=encoded(f["L"])) if "review" in r else None
+        visibility = {k:encoded(self.fields[k][i],"<f4") for k in ("visibility","towerShadow") if k in self.fields}
+        return dict(**visibility, review=review, witness=r.get("witness"), id=r["scene"], kind="recording", layout=self.data["layoutId"], seq=r["seq"],
                     sampledAt=r["sampledAt"], simAt=r["simAt"], at=r["t"], plan=r["plan"], grid=self.data["grid"],
                     fd=encoded(f["fd"], "<f4"), afd=encoded(f["L"], "<f4"), on=encoded(f["mask"], "u1"),
                     pose=encoded(f["pose"], "<f4"), sigma=encoded(self.fields["sigma"][i], "<f4"),

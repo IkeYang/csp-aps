@@ -60,13 +60,18 @@ def direct(root, times, branch="aps"):
     cfg, sc = normalize(data.data["cfg"])
     p = solve_plan(cfg, sc)
     s = p.s
+    from .field import audit_points, candidates
+    points = audit_points(p, candidates(p, cfg)[0])
     result = []
     for t in times:
         f = data.frame(branch, t)
         r = f["record"]
-        b = masked(beams(s, f["pose"]), f["tau"])
+        b = masked(beams(s, f["pose"],on=f["mask"]), f["tau"])
         q = [incident(b, g, f["mask"]) for g in s.grids]
         limit = [sc.grid(g, s.model.rec, means(r["temp"]), r["flow"]) for g in s.grids]
+
+        q.append(incident(b, points, f["mask"]))
+        limit.append(sc.shape(points.panel, points.u)*sc.correction(means(r["temp"]), r["flow"])[points.panel])
 
         def least(scale):
             return min((scale * L - Q).min() for Q, L in zip(q, limit))
@@ -80,7 +85,7 @@ def direct(root, times, branch="aps"):
             d_left=abs(least(sc.check) - r["left"]),
             d_work=abs(least(sc.work) - r["work_left"]),
             d_raw=abs(least(1) - r["raw"]),
-            d_ratio=abs(max((Q / L).max() for Q, L in zip(q, limit)) - r["ratio"]),
+            d_ratio=abs(max((Q[L>0] / L[L>0]).max() for Q, L in zip(q, limit) if (L>0).any()) - r["ratio"]),
         )
         if max(err.values()) > 1.0e-7 or not np.isfinite(list(err.values())).all():
             raise ArithmeticError(str(err))
