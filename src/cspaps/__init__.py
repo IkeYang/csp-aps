@@ -1,4 +1,4 @@
-"""cspaps: heliostat field layout and aim-point strategy optimization.
+"""cspaps: heliostat aim-point strategy optimization and verification.
 
 Coordinate convention (used everywhere):
     x = East, y = North, z = Up, metres. Origin at the tower base.

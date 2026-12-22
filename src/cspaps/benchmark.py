@@ -47,17 +47,34 @@ OUTER_ZH = {"de": "差分进化（现行）", "multistart_free": "多起点自�
 # --------------------------------------------------------------------------- inner
 
 def inner_states(case: Case, fld: Field, n_states: int | None = None, sset=None) -> list[dict]:
-    """Scenario states of the formal set (largest h_s x DNI first): label, sun, per-mirror DNI."""
-    from .scenarios import build_scenarios
+    """Use a fixed solar direction and sweep a cloud edge across the mirror field.
 
-    sset = sset or build_scenarios(case)
-    s = sset.samples
-    order = np.argsort(-s.weight_h * s.dni, kind="stable")
-    if n_states:
-        order = order[:int(n_states)]
-    return [{"label": sset.ids[i], "elevation": float(s.elevation[i]), "azimuth": float(s.azimuth[i]),
-             "dni": sset.dni_at(i, fld.xyz[:, :2]), "hours": float(s.weight_h[i]), "map_id": sset.map_id(i)}
-            for i in order]
+    Explicit research sets are still accepted for reproducibility. The APS interface
+    never constructs representative days or hour weights to benchmark its solver.
+    """
+    if sset is not None:
+        samples = sset.samples
+        order = np.argsort(-samples.weight_h * samples.dni, kind="stable")[:n_states]
+        return [{"label": sset.ids[i], "elevation": float(samples.elevation[i]),
+                 "azimuth": float(samples.azimuth[i]), "dni": sset.dni_at(i, fld.xyz[:, :2]),
+                 "hours": float(samples.weight_h[i]), "map_id": sset.map_id(i)} for i in order]
+
+    from .validation import clear_dni, edge_transmittance, solar_noon, summer_solstice
+
+    count = int(n_states) if n_states is not None else 6
+    if count < 1:
+        raise ValueError("至少需要一个 APS 对照工况")
+    day = summer_solstice(case, pd.Timestamp(case.realtime.start).year)
+    stamp, elevation, azimuth = solar_noon(case, day)
+    dni = clear_dni(case, elevation)
+    states = [{"label": f"{stamp:%Y-%m-%d %H:%M} clear", "elevation": elevation, "azimuth": azimuth,
+               "dni": np.full(fld.n, dni), "hours": 1., "map_id": "clear"}]
+    for i, share in enumerate(np.arange(1, count) / count, start=1):
+        edge = float(np.quantile(fld.xyz[:, 0], share))
+        transmission = edge_transmittance(fld.xyz[:, :2], offset_m=edge)
+        states.append({"label": f"edge {i} x={edge:.1f} m", "elevation": elevation, "azimuth": azimuth,
+                       "dni": dni * transmission, "hours": 1., "map_id": f"edge_{i}"})
+    return states
 
 
 def inner_benchmark(case: Case, fld: Field, states: list[dict], methods=INNER_METHODS, budget_s: float = 60.0,

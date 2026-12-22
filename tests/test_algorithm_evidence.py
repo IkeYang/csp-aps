@@ -192,7 +192,7 @@ def test_gui_stress_states_and_solver_benchmark_tabs(monkeypatch, tmp_path):
     assert (gap["方案状态"] == "feasible").all()
     st_dir = Path(at.session_state["res_vsuite"]["run_dir"]) / "soltrace" / "cloud_edge" / "benchmark_case.json"
     assert st_dir.exists()
-    at.radio(key="sb_part").set_value("inner").run()
+    assert not any(r.key == "sb_part" for r in at.radio)
     at.number_input(key="sb_states").set_value(1).run()
     at.number_input(key="sb_budget_inner").set_value(20).run()
     at.multiselect(key="sb_inner_m").set_value(["greedy", "subfield"]).run()
@@ -220,3 +220,18 @@ def test_cli_validation_suite_and_solver_benchmark(tmp_path):
     rec = json.loads(next(out.rglob("solver_benchmark.json")).read_text(encoding="utf-8"))
     assert rec["limit_factor"] == 0.3 and rec["lambda_aps"] == 0.0
     assert {r["method"] for r in rec["inner"]["summary"]} == {"greedy", "milp", "subfield", "greedy_rounding"}
+
+
+def test_aps_solver_comparison_does_not_sample_a_year(small_case, monkeypatch):
+    from cspaps import scenarios, sun
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A single-state APS comparison cannot depend on a weather year")
+
+    monkeypatch.setattr(scenarios, "build_scenarios", unexpected)
+    monkeypatch.setattr(sun, "hourly_samples", unexpected)
+    states = inner_states(small_case, build_field(small_case), 4)
+    assert len(states) == 4
+    assert len({(s["azimuth"], s["elevation"]) for s in states}) == 1
+    assert np.ptp(states[0]["dni"]) == 0
+    assert all(np.ptp(s["dni"]) > 0 for s in states[1:])

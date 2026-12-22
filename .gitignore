@@ -7,4 +7,7 @@ build/
 dist/
 .pytest_cache/
 results/
+.aps-v4/
+.aps-v5/
+.aps-blender/
 .DS_Store

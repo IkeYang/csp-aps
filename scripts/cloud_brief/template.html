@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';img-src 'self' file: data:; media-src 'self' file:; object-src 'none';base-uri 'none';connect-src 'none'">
+<title>云散之前 · 事件复盘 | 哈密一期 APS</title>
+<style>/*THEME*/</style>
+</head>
+<body>
+<header><div class="shell mast">
+<div class="logotype"><svg width="36" height="36" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="5" fill="#ffca80"/><circle cx="20" cy="20" r="14" fill="none" stroke="#67e7d6" stroke-width="8" stroke-dasharray="2.6 2.898"/></svg>哈密一期 <em>APS</em><small>4.0</small></div>
+<div class="quiet"><i></i>内部复盘<span>离线仿真</span></div>
+<a class="down" href="同格读数.csv" download>导出同格读数 <b>↓</b></a></div></header>
+<main class="shell">
+<section class="lead">
+<div><div class="over">同云对照　/　2026.06.21　13:42 北京时间</div>
+<h1>云散之前</h1></div>
+<div class="safety"><span>研究假设</span>模拟 AFD，仅用于研究，未经哈密厂方核准</div>
+</section>
+<section class="stage">
+<div class="cinema">
+<div id="theater"><div class="screen"><video id="film" playsinline preload="metadata" poster="poster.jpg" aria-label="云散之前，100 秒工程短片"></video>
+<button id="start" title="开始播放" aria-label="从头播放影片"><svg width="26" height="28" viewBox="0 0 26 28" fill="currentColor"><path d="M4 2v24l21-12z"/></svg></button>
+<div id="mediaError" hidden>这个浏览器无法播放本地 H.264。可用系统播放器打开同目录的 MP4，下方保留独立事件复盘。</div>
+</div>
+<div class="transport">
+<button id="toggle" aria-label="播放影片" title="播放影片"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 3v18l16-9z"/></svg></button>
+<input type="range" min="0" max="2400" step="1" value="0" id="progress" aria-label="影片时间">
+<span class="videotime" id="videoTime"></span>
+<button id="mute" title="静音" aria-label="静音" aria-pressed="false"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M2 9H6L12 4V20L6 15H2Z"/><path id="wave" fill="none" stroke="currentColor" stroke-width="2" d="M15 9Q18 12 15 15 M18 5Q25 12 18 19"/></svg></button>
+<button id="expand" title="全屏" aria-label="全屏"><svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2" fill="none"><path d="M3 9V4H9 M15 4H21V9 M3 15V20H9 M15 20H21V15"/></svg></button>
+</div></div>
+<div class="control">
+<button id="prev" aria-label="上一章" title="上一章">‹</button>
+<div class="chapter"><span id="chapterNo">01 / 11</span><strong id="chapterTitle"></strong></div>
+<button id="next" aria-label="下一章" title="下一章">›</button></div>
+<div class="note" id="caption"></div>
+</div>
+<section class="inspector" aria-labelledby="ins">
+<div class="head"><h2 id="ins">同一位置的复核余量</h2><span class="live" id="mode"></span></div>
+<div class="sub">E1　·　11.484°　·　196.772 m　·　网格 43032</div>
+<div id="modes" role="group" aria-label="对照方案"></div>
+<div id="point"></div><div class="hr"></div>
+<div id="detail"></div>
+<p class="hint" id="hint"></p>
+<div class="insfoot"><span>事件时钟</span><strong id="at"></strong><button id="follow">回到影片时刻</button></div>
+</section></section>
+<section class="chartblock">
+<div class="charthead">
+<div class="chartselect"><label for="metric" id="chartRange">六分钟事件</label>
+<select id="metric" aria-label="选择曲线"></select></div><div id="legend"></div>
+<div id="milestones"><button id="zoom" aria-pressed="false">放大云散段</button><button data-sec="75">75 s 预报</button><button data-sec="83">83 s 生效</button><button data-sec="112">112 s 云散</button><button data-sec="163">163 s 温峰</button></div>
+</div>
+<div class="plot"><canvas id="chart" aria-hidden="true"></canvas><input type="range" id="seek" min="0" max="360" step="1" value="0" aria-label="选择仿真秒数"></div>
+<div class="chartfoot"><span>拖动曲线可暂停影片，逐秒读数。指令切换取生效后状态。</span><span id="gridnote">全场复核　16 屏　/　双盐路</span></div>
+</section>
+<section id="inventory" hidden>
+<div class="invlead"><h2>各库存档位的最不利出口峰温</h2>
+<p>逐档固定各自的镜单与时间表，取两路各步长中的最高温度。B 使用 5 种步长，G 使用 3 种步长。红色表示超过 565 °C 暂定筛查线。</p></div>
+<div class="invbody"><table><thead><tr><th>每屏库存</th><th>B 撤 125 面</th><th>G 撤 250 面</th></tr></thead><tbody id="invdata"></tbody></table></div>
+</section>
+<section class="chapters"><h2>影片章节</h2><div id="chapters"></div></section>
+<details id="proof"><summary>试验条件与数据来源</summary>
+<p>初始镜单 13,731 面，晴空 DNI 800 W/m²。云影半径 410 m，向东移动 9 m/s。仅 E1 使用分路流量模拟修正，初始 AFD 1,000 kW/m²。两路入口均为 290 °C，初始流量各 426.8 kg/s。A 与 B 仅改变泵响应。B 和 G 有效时间步及库存筛查范围不同，不能把两次热量直接相减估计收益。</p>
+<p>每 15 秒重新评估，前视 180 秒。图表使用事件回放，不代表预报发布时已知全部后续读数。第 75 秒的预测在影片第 4 章。事件表在整秒时刻精确读取，曲线保留同一秒内的切换前后值。G 组原始步长 0.25 秒。组内每屏名义库存均为 2,000 kg。影片跨库存页另外汇总每档各步长的最不利双路峰值。</p>
+<p>复核余量为 0.95 × AFD − FD，物理余量为 AFD − FD，均为入射口径。静态中心理想命中，保留有限光斑。W8 和 E8 分别筛查 565 °C。镜单按生效时刻切换，投撤扫掠尚未核准。所有热量对照均为合成事件的模型筛查结果，设备外观和光路采样为示意。</p>
+<div id="ids"></div>
+<div class="files"><a href="来源.json">结果摘要</a><a href="时钟.csv" download>逐帧时钟</a><a href="分镜.jpg">分镜图</a><a href="云散之前-同云对照.mp4" download>影片原件</a></div>
+</details>
+</main>
+<footer class="shell">哈密一期 APS　/　研究演示　·　不连接现场设备　·　模拟 AFD，仅用于研究，未经哈密厂方核准</footer>
+<script>const D=/*JSON*/;
+/*SCRIPT*/</script>
+</body>
+</html>

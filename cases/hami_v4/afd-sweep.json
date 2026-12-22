@@ -1,0 +1,38 @@
+{
+  "cfg": {
+    "scope": "all_panels",
+    "modifier": "off_fixed",
+    "time": "2026-06-21T13:42:00",
+    "dni": 800,
+    "pump": "slow",
+    "weather": "break",
+    "dt": 1,
+    "beta": 0.1
+  },
+  "profiles": [
+    {
+      "scenario": "S3-P0",
+      "beta": 0.1
+    },
+    {
+      "scenario": "S1-P3",
+      "beta": 0.1
+    },
+    {
+      "scenario": "S2-P3",
+      "beta": 0.1
+    },
+    {
+      "scenario": "S3-P3",
+      "beta": 0.1
+    },
+    {
+      "scenario": "S4-P3",
+      "beta": 0.1
+    },
+    {
+      "scenario": "S5-P3",
+      "beta": 0.1
+    }
+  ]
+}

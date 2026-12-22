@@ -50,29 +50,6 @@ def test_packaged_demo_case_matches_repository_and_loads():
     assert "data/*.yaml" in pyproject and "data/*.csv" in pyproject
 
 
-def test_invalid_rectangle_blocks_the_layout_run(monkeypatch, tmp_path):
-    pytest.importorskip("streamlit")
-    from streamlit.testing.v1 import AppTest
-
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CSPAPS_GUI_SYNC", "1")
-    d = small_case_dict()
-    d["field"]["boundary"] = [[-150, -150], [150, -150], [150, 150], [-150, 150]]
-    at = AppTest.from_file(str(Path(ROOT) / "src" / "cspaps" / "gui_app.py"), default_timeout=120)
-    at.session_state["case_dict"] = d
-    at.session_state["base_dir"] = str(ROOT)
-    at.session_state["ver"] = 1
-    at.run()
-    at.radio(key="page").set_value("布局优化").run()
-    at.radio(key="layout_mode").set_value("search").run()
-    at.number_input(key="1:rect.x0").set_value(400.0).run()  # x_min > x_max
-    btn = at.button(key="btn_opt")
-    assert btn.disabled
-    assert any("场地边界无效" in e.value for e in at.error)
-    assert at.session_state["case_dict"]["field"]["boundary"][1][0] == 150  # the old boundary was not replaced
-    assert "res_opt" not in at.session_state
-
-
 def test_upload_dni_without_file_blocks_the_aps_run(monkeypatch, tmp_path):
     pytest.importorskip("streamlit")
     from streamlit.testing.v1 import AppTest
@@ -105,13 +82,11 @@ def test_site_change_warns_about_the_weather_file(monkeypatch, tmp_path):
     at.session_state["ver"] = 1
     at.session_state["weather_site"] = (data["site"]["latitude"], data["site"]["longitude"], data["weather"]["file"])
     at.run()
-    at.radio(key="page").set_value("布局优化").run()
+    at.radio(key="page").set_value("瞄准优化").run()
     assert not any("站址已修改" in m.value for m in at.markdown)
     at.number_input(key="1:site.latitude").set_value(30.0).run()
-    assert any("站址已修改" in m.value for m in at.markdown)  # the A/B comparison warns too
-    at.radio(key="layout_mode").set_value("search").run()
     assert any("站址已修改" in m.value for m in at.markdown)
-    at.button(key="clear_layout").click().run()
+    at.button(key="clear_aps").click().run()
     assert at.session_state["case_dict"]["weather"]["source"] == "clear_sky"
 
 

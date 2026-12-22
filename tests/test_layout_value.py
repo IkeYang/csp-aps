@@ -330,7 +330,7 @@ def test_optimize_layout_formal_ranking_with_initial_field():
         assert sw["accepted"] == (sw["gain_value_mwh"] > 0)
 
 
-def test_cli_scenarios_value_and_rescore(tmp_path):
+def test_saved_scenarios_value_and_rescore(tmp_path):
     import json
 
     import yaml
@@ -344,7 +344,10 @@ def test_cli_scenarios_value_and_rescore(tmp_path):
     path = tmp_path / "tiny.yaml"
     path.write_text(yaml.safe_dump(d), encoding="utf-8")
     out = tmp_path / "out"
-    assert main(["scenarios", str(path), "--out", str(out)]) == 0
+    from cspaps import load_case, workflows as wf
+
+    case = load_case(path)
+    wf.task_scenarios(case, out)
     sdir = next((out / "tiny").glob("scenarios_*")) / "scenario_set"
     assert (sdir / "scenarios.csv").exists() and (sdir / "dni_maps.csv").exists()
     lay = tmp_path / "other.csv"
@@ -352,17 +355,15 @@ def test_cli_scenarios_value_and_rescore(tmp_path):
     r = np.hypot(fld.xyz[:, 0], fld.xyz[:, 1])
     keep = np.argsort(-r)[:40]
     pd.DataFrame({"id": fld.ids[keep], "x": fld.xyz[keep, 0], "y": fld.xyz[keep, 1]}).to_csv(lay, index=False)
-    assert main(["layout-value", str(path), "--layouts", "initial", str(lay), "--scenarios", str(sdir),
-                 "--out", str(out)]) == 0
+    wf.task_layout_value(case, out, {"initial": "initial", "other": str(lay)}, scenarios_dir=sdir)
     run = next((out / "tiny").glob("layout_value_*"))
     summary = json.loads((run / "layout_value.json").read_text(encoding="utf-8"))
     assert summary["equal_heliostat_count"] and len(summary["ranking"]) == 2
-    assert main(["scenario-aps", str(path), "--id", "S01", "--scenarios", str(sdir), "--layout", str(lay),
-                 "--out", str(out)]) in (0, 2)
+    wf.task_scenario_aps(case, out, "S01", scenarios_dir=sdir, layout=str(lay))
     row = json.loads(next((out / "tiny").glob("scenario_aps_*/scenario_S01.json")).read_text(encoding="utf-8"))["scenario"]
     exported = pd.read_csv(run / "values" / "other" / "scenario_values.csv").set_index("scenario_id").loc["S01"]
     assert row["p_abs_mw"] == pytest.approx(exported["p_abs_mw"], rel=1e-12)
-    assert main(["rescore", str(run / "values"), "--lambda-layout", "0"]) == 0
+    assert wf.task_rescore(run / "values", 0.)["summary"]
     assert main(["cloud-compare", str(path), "--time", "2025-06-21 12:30", "--clouds", "1", "--out", str(out)]) == 0
 
 

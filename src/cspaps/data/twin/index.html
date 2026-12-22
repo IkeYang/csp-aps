@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>哈密一期 · APS 镜场调度与吸热器数字孪生</title>
+<style>/*STYLE*/</style></head>
+<body>
+<header id="top">
+ <div class="brand"><svg class="logo" viewBox="0 0 42 42" aria-hidden="true"><circle cx="23" cy="12" r="6.2" fill="#ffc36d"/><path d="M4 23 Q24 18 39 22 M6 28 Q24 21 38 26 M10 33 Q24 25 36 30 M17 37 Q24 31 32 34" stroke="currentColor" stroke-width="2.7" fill="none" stroke-linecap="round"/><path d="M7 17L13 16 M12 9L15 11 M17 3L19 5 M31 5L33 2 M34 10L39 8 M34 15L40 16" stroke="#ffc36d" stroke-width="2" stroke-linecap="round"/></svg>
+ <div><strong>哈密一期 <b>APS</b></strong><small>镜场调度与吸热器数字孪生</small></div><i class="ver">4.0</i></div>
+ <nav id="nav">
+  <button data-nav="live" class="selected"><i data-icon="cube"></i>三维调度</button>
+  <button data-nav="day" class="network"><i data-icon="calendar"></i>静态日计划</button>
+  <button data-nav="compare"><i data-icon="compare"></i>策略对比</button>
+  <button data-nav="movie" class="network"><i data-icon="film"></i>渲染中心<span id="movieDot" hidden></span></button>
+ </nav>
+ <div class="tools"><span id="environment"><i></i> 离线仿真</span>
+  <button class="network" id="history" title="计算记录和 V3 归档"><i data-icon="history"></i><span>记录</span></button>
+  <button id="export" title="报告与导出"><i data-icon="save"></i><span>导出</span></button>
+  <button id="help" class="icon" title="模型、图例与操作说明"><i data-icon="help"></i></button>
+ </div>
+</header>
+<div id="workspace">
+<aside id="left">
+ <div class="railTitle"><h2><i data-icon="sliders"></i>仿真工况</h2><button class="icon" id="reset" title="恢复当前归档参数"><i data-icon="undo"></i></button></div>
+ <div class="railBody">
+  <div class="network" id="demos"><div class="cap">演示工况</div>
+  <div class="demolist"><button data-case="A"><i data-icon="cloud"></i><b>恒流保持</b></button><button data-case="B"><i data-icon="pump"></i><b>慢泵云散</b></button></div>
+  <button id="moreDemo" class="link">更多验证工况 <i data-icon="right"></i></button></div>
+  <div class="group">
+   <div class="cap"><span>静态基准</span><div class="flex"><button class="link" id="baseCheck">复核</button><button class="link network" id="chooseDay">选取日计划</button></div></div>
+   <label>北京时间<span class="dateWrap"><input id="time" type="datetime-local" step="1"><span id="civil"></span></span></label>
+   <div class="pair"><label>晴空 DNI <em>W/m²</em><input id="dni" type="number" step="any"></label>
+   <label>静态瞄准<select id="mode"><option value="dual">E1 双点</option><option value="single">扇区单点</option></select></label></div>
+  </div>
+  <div class="group">
+   <div class="cap"><span>允许能流密度 · AFD</span><button class="link" id="afdMore">曲线与批量</button></div>
+   <div class="pair afdPair"><label>限值档位<select id="level"></select></label><label>空间曲线<select id="profile"></select></label></div>
+   <div id="afdMini" role="button" aria-label="查看 AFD 高度曲线" tabindex="0"><canvas id="profileChart" width="220" height="42"></canvas><div><b id="afdRead">—</b><small>kW/m²</small></div></div>
+   <div class="pair"><label>作用管屏<select id="scope"></select></label><label>状态修正<select id="modifier"><option value="flow">分路流量</option><option value="combined">温度与流量</option><option value="temperature">盐温</option><option value="off_fixed">固定限值</option></select></label></div>
+  </div>
+  <div class="group">
+   <div class="cap"><span>动态调度</span><button class="link" id="cloudPlace"><i data-icon="target"></i>放置云影</button></div>
+   <div class="pair"><label>云影事件<select id="weather"></select></label><label>泵响应<select id="pump"></select></label></div>
+   <button id="advanced" class="params"><i data-icon="tune"></i><span>流量、延迟与更多参数</span><i data-icon="right"></i></button>
+  </div>
+ </div>
+ <div id="launch"><span id="afdStamp"></span><small id="configText"></small><button class="primary network" id="run"><i data-icon="run"></i>运行 APS 仿真</button><div class="offline">已封存 · 离线交互回放</div></div>
+</aside>
+<main id="stage">
+ <div id="views">
+  <div class="viewport" id="primary"><canvas id="field" tabindex="0" aria-label="哈密镜场三维视图"></canvas><div id="tags"></div><div class="aimMarks" id="leftMark"></div><div class="viewBadge" id="nowBadge"></div></div>
+  <div class="viewport" id="secondary" hidden><canvas id="future" tabindex="0" aria-label="同步预测或策略对照视图"></canvas><div class="aimMarks" id="rightMark"></div><div class="viewBadge" id="futureBadge"></div></div>
+  <div id="panorama" hidden></div>
+ </div>
+ <div id="sceneBar" class="glass">
+  <button class="icon" id="foldLeft" title="切换工况栏"><i data-icon="leftPanel"></i></button>
+  <select id="branch" title="实际回放策略"></select><span class="splitline"></span>
+  <select id="camera" title="切换镜头"></select>
+  <button id="cams" class="icon" title="保存机位与路径"><i data-icon="camera"></i></button>
+  <button id="viewBoth" class="icon" title="预测或策略双窗口"><i data-icon="dual"></i></button>
+  <button id="focus" class="icon" title="展开镜场"><i data-icon="expand"></i></button>
+  <button class="icon" id="foldRight" title="切换吸热器栏"><i data-icon="rightPanel"></i></button>
+ </div>
+ <div id="syncBar" class="glass" hidden>
+  <select id="sync"><option value="forecast">未来预测</option><option value="plan">原方案与 APS</option><option value="branches">双策略回放</option></select>
+  <select id="against"><option value="hold">原方案保持</option><option value="conservative">模拟保守</option><option value="aps">智能 APS</option></select>
+  <select id="offset"></select><button class="icon" id="closeBoth" title="退出双窗口"><i data-icon="x"></i></button>
+ </div>
+ <div id="sceneTools" class="glass">
+  <button class="icon" id="north" title="正北朝上"><span class="compass">N<svg id="needle" viewBox="0 0 24 24"><path d="M12 2 L20 21 L12 17 L4 21Z" fill="#f3f5f6"/><path d="M12 2 L12 17 L4 21Z" fill="#58e0d9"/></svg></span></button>
+  <button class="icon" id="zoomIn" title="放大"><i data-icon="plus"></i></button><button class="icon" id="zoomOut" title="缩小"><i data-icon="minus"></i></button>
+  <button class="icon" id="home" title="回到塔区"><i data-icon="home"></i></button>
+  <span></span><button class="icon" id="rays" title="抽样反射光路"><i data-icon="rays"></i></button>
+  <button class="icon" id="sectors" title="显示扇区分界"><i data-icon="sectors"></i></button>
+  <button class="icon" id="find" title="定位控制箱 KKS 或镜号"><i data-icon="search"></i></button>
+  <button class="icon" id="snap" title="保存当前场景图像"><i data-icon="photo"></i></button>
+ </div>
+ <div id="bottomBadge"><div class="glass" id="legend">
+  <span><b class="light"></b>在投</span><span><b class="overcast"></b>云下在投</span><span><b class="off"></b>停投</span><span><b class="moved"></b>动作镜</span><span><b class="trace"></b>贡献镜</span></div>
+  <span class="glass" id="engine">WebGL 2</span></div>
+ <div id="callout" hidden></div><div id="inspect" class="glass" hidden></div>
+ <div id="notice" hidden></div>
+ <div id="cover"><div class="loader"></div><strong>载入镜场与管屏</strong><small>正在验证运行编号与场景摘要</small></div>
+</main>
+<aside id="right">
+ <div class="railTitle"><h2><i data-icon="pulse"></i>吸热器监测</h2><span id="clock">—</span></div>
+ <div class="railBody">
+  <div class="values">
+   <div><span>吸收功率 <em>MW</em></span><strong id="power">—</strong></div>
+   <div><span>在投定日镜 <em>面</em></span><strong id="online">—</strong></div>
+   <div><span>最小复核余量 <em>kW/m²</em></span><strong id="minLeft">—</strong></div>
+   <div><span>最大利用率 <em>FD / AFD</em></span><strong id="util">—</strong></div>
+  </div>
+  <section id="decision"><div class="cap"><span id="issue"></span><button id="decisionMore" class="link">研判详情 <i data-icon="right"></i></button></div>
+   <div id="signal"></div><div id="explain"></div><div id="nextMove"></div></section>
+  <section id="thermal">
+    <div class="cap"><span>管屏展开 <em>北起 · 顺时针</em></span><button id="heatMore" class="link">剖面 <i data-icon="expand"></i></button></div>
+    <div id="layers" class="tabs"></div>
+    <div id="mapWrap"><canvas id="heatmap" width="576" height="144" aria-label="16 屏热流贴图"></canvas><div id="target"></div></div>
+    <div id="panelNames"></div><div class="scale" id="colorScale"></div>
+    <button id="tight" title="定位全场三级网格最小复核余量"><span>—</span></button>
+  </section>
+  <section id="salt"><div class="cap">双路串联盐温<button id="saltMore" class="link">16 屏详情 <i data-icon="right"></i></button></div>
+    <div id="routes"></div></section>
+ </div>
+</aside>
+</div>
+<footer>
+ <div id="timelineHead">
+  <div id="control"><button id="play" class="play" title="播放或暂停"><i data-icon="play"></i></button>
+   <button id="prev" class="icon" title="上一个状态"><i data-icon="prev"></i></button>
+   <button id="next" class="icon" title="下一个状态"><i data-icon="next"></i></button>
+   <span id="second">0 s</span><span id="total"></span>
+   <select id="speed" title="播放速度"><option>0.25×</option><option>0.5×</option><option>1×</option><option>2×</option><option selected>4×</option><option>8×</option><option>16×</option></select></div>
+  <div id="events"></div>
+  <select id="metric" title="切换时间曲线"><option value="margin">最小复核余量</option><option value="spot">同格 FD 与复核线</option><option value="power">吸收功率</option><option value="temp">两路出口盐温</option><option value="flow">分路泵流量</option><option value="dni">镜场平均 DNI</option><option value="count">在投镜数</option></select>
+ </div>
+ <div id="plot"><canvas id="curve"></canvas><div id="plotTip" class="glass" hidden></div><div id="chartLegend"></div>
+  <input type="range" min="0" max="360" value="0" step=".25" id="seek" aria-label="仿真时刻"></div>
+ <div id="statusLine"><span id="runID">APS 4.0</span><span id="meta"></span><span id="disclaimer">模拟 AFD，仅用于研究，未经哈密厂方核准</span></div>
+</footer>
+<div id="overlay" hidden><section id="drawer" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+ <div class="drawerHead"><div><small id="modalSub"></small><h2 id="modalTitle"></h2></div><button id="close" class="icon" title="关闭"><i data-icon="x"></i></button></div>
+ <div id="content"></div><div id="drawerFoot" hidden></div></section></div>
+<div id="toast" hidden></div>
+<script>const BOOT=/*BOOT*/;
+/*SCENE*/
+/*STUDY*/
+/*PACED*/
+/*SLEW*/
+/*EXECUTION*/
+/*CINEMA*/
+/*APP*/</script></body></html>

@@ -118,13 +118,13 @@ def test_cli_advise_and_mode(small_case, tmp_path):
 
     path = tmp_path / "tiny.yaml"
     path.write_text(yaml.safe_dump(small_case_dict()), encoding="utf-8")
-    assert main(["advise", str(path), "--task", "search", "--budget-min", "20"]) == 0
+    assert main(["advise", str(path), "--task", "aim", "--budget-min", "20"]) == 0
     out = tmp_path / "out"
-    assert main(["layout-value", str(path), "--layouts", "initial", "--mode", "fast", "--out", str(out)]) == 0
+    assert main(["aps", str(path), "--time", "2025-06-21 13:40", "--mode", "fast", "--out", str(out)]) == 0
     from cspaps import load_case
 
     used = load_case(next(out.rglob("inputs_case.yaml")))
-    assert used.scenarios.n_scenarios == 12 and used.layout_opt.inner_joint_trials == 1
+    assert not used.aps.certify
 
 
 def test_gui_depth_selector_explains_and_applies_only_when_chosen(monkeypatch, tmp_path):
@@ -151,11 +151,7 @@ def test_gui_depth_selector_explains_and_applies_only_when_chosen(monkeypatch, t
     r.set_value("deep").run()
     assert not at.exception
     assert at.session_state["case_dict"]["aps"]["n_height_levels"] == 13
-    at.radio(key="page").set_value("布局优化").run()
-    at.radio(key="layout_mode").set_value("search").run()
-    at.radio(key="depth_search").set_value("fast").run()
-    assert at.session_state["case_dict"]["layout_opt"]["maxiter"] == 2
-    assert at.session_state["case_dict"]["scenarios"]["n_scenarios"] == 6
+    assert all("布局" not in page for page in at.radio(key="page").options)
 
 
 def test_deep_on_large_fields_spends_time_on_scenarios_not_rounding(small_case):

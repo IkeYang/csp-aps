@@ -1,0 +1,14 @@
+{
+  "time": "2026-06-21T13:42:00+08:00",
+  "dni": 800.0,
+  "scenario": "S3-P0",
+  "scope": "E1",
+  "mode": "dual",
+  "weather": "custom",
+  "cloud": { "x": -630, "y": 820, "radius": 390, "depth": 0.86, "heading": 80, "speed": 10 },
+  "pump": "custom",
+  "targets": [[0, 426.8, 426.8], [60, 388, 420], [120, 426.8, 426.8]],
+  "pump_delay": 4,
+  "up": 1.5,
+  "down": 1.2
+}

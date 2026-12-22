@@ -1,0 +1,37 @@
+{
+  "source": "V4-20261219-001933-247ad2",
+  "sceneSha": "e85b78bd45410bbc291108e43c883bafc7fbce2f3aa05b18f246f525b49c991a",
+  "branch": "hold",
+  "t": 112.0,
+  "position": {
+    "az_deg": 11.484375,
+    "cell": 43032,
+    "grid": "768×192",
+    "mesh": 2,
+    "panel": "E1",
+    "z_m": 196.772109375
+  },
+  "receiver": {
+    "bottom": 192.155,
+    "height": 15.69,
+    "radius": 7.075
+  },
+  "panels": [
+    "E1",
+    "E2",
+    "E3",
+    "E4",
+    "E5",
+    "E6",
+    "E7",
+    "E8",
+    "W8",
+    "W7",
+    "W6",
+    "W5",
+    "W4",
+    "W3",
+    "W2",
+    "W1"
+  ]
+}

@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0a1118">
+<meta name="color-scheme" content="dark">
+<title>哈密一期 · 实时数字孪生</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/afd.css">
+<link rel="stylesheet" href="/dni.css">
+<link rel="icon" href="/icons.svg">
+<script defer src="/scene5.js"></script>
+<script defer src="/dni-ui.js"></script>
+<script defer src="/plots.js"></script>
+<script defer src="/afd-ui.js"></script>
+<script defer src="/workspaces.js"></script>
+<script defer src="/cases-ui.js"></script>
+<script defer src="/render-ui.js"></script>
+<script defer src="/app.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">跳到主工作区</a>
+<header class="header">
+  <div class="shell header-inner">
+    <a class="brand" href="#monitor" aria-label="哈密一期实时数字孪生首页">
+      <span class="brand-symbol" aria-hidden="true"><svg viewBox="0 0 44 44" fill="none">
+        <path d="M9 28a13 13 0 1 1 26 0" stroke="currentColor" stroke-width="1.7"/>
+        <path d="M22 10v4m-13 3 3 3m23-3-3 3M6 33h32M13 37h18M18 27l4-7 4 7m-4-7v13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        <circle cx="22" cy="7" r="1.5" fill="#ffc282"/>
+      </svg></span>
+      <span><strong>哈密一期 <em>V5.0</em></strong><small>镜场与吸热器实时数字孪生</small></span>
+    </a>
+<div class="nav-wrap">
+  <div class="nav-inner">
+    <nav aria-label="主导航" id="nav">
+      <a href="#monitor" data-page="monitor" aria-current="page"><svg class="icon"><use href="/icons.svg#monitor"/></svg>运行监视</a>
+      <a href="#actions" data-page="actions"><svg class="icon"><use href="/icons.svg#activity"/></svg>动作追踪</a>
+      <a href="#day" data-page="day"><svg class="icon"><use href="/icons.svg#calendar"/></svg>日运行计划</a>
+      <a href="#cases" data-page="cases"><svg class="icon"><use href="/icons.svg#book"/></svg>案例中心</a>
+      <a href="#render" data-page="render"><svg class="icon"><use href="/icons.svg#film"/></svg>渲染中心</a>
+      <a href="#config" data-page="config"><svg class="icon"><use href="/icons.svg#settings"/></svg>工程配置</a>
+    </nav>
+    
+  </div>
+</div>
+    <div class="header-end">
+      <div class="wall-clock"><strong id="wall-time">--:--:--</strong><span>北京时间</span></div>
+      <button type="button" id="source-button" class="source-tag cold" aria-haspopup="dialog"><i></i><b>连接后台</b><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-down"/></svg></button>
+      <button type="button" id="help-button" class="circle-button" aria-label="上手指南"><svg class="icon" aria-hidden="true"><use href="/icons.svg#help"/></svg></button>
+    </div>
+  </div>
+</header>
+<main class="shell" id="main" tabindex="-1">
+  <section id="monitor-page" class="workspace" aria-labelledby="monitor-title">
+    <div class="watch-bar">
+      <h1 id="monitor-title"><i></i><span id="watch-state">运行监视</span></h1>
+      <div class="sample-stamp"><b id="sim-time">等待采样</b><span id="sample-label">样本日 · 北京时间</span></div>
+      <span id="watch-age"></span>
+      <a href="#day" id="watch-day"><svg class="icon"><use href="/icons.svg#calendar"/></svg><span>日计划</span></a>
+      <a href="#config" class="watch-boundary"><svg class="icon"><use href="/icons.svg#shield"/></svg>模拟限值 · 仅供研发</a>
+    </div>
+    <div id="quality-banner" class="notice-banner" hidden></div>
+    <div id="metrics" class="metrics" aria-label="核心运行指标"></div>
+    <div class="mobile-summary" aria-label="值班速览">
+      <button type="button" id="mobile-basis" class="glance neutral"><span>APS 研判</span><strong id="glance-forecast">等待首轮预测</strong></button>
+      <a href="#actions" id="mobile-recent" class="glance neutral"><span>最近动作</span><strong id="glance-action">暂无动作</strong></a>
+    </div>
+    <div class="primary-grid">
+      <div class="field-column">
+      <section class="card scene-card" aria-labelledby="field-title">
+        <div class="card-head scene-head">
+          <div class="title-cluster"><span class="card-symbol"><svg class="icon"><use href="/icons.svg#field"/></svg></span><div><h2 id="field-title">镜场总览</h2><p id="scene-subtitle">14,500 个工程镜位 · 16 块管屏</p></div></div>
+          <div class="scene-tools">
+            <select id="camera" class="select small" aria-label="观察机位">
+              <option value="hero">镜场全景</option><option value="aerial">全场航拍</option><option value="overhead">正交俯视</option>
+              <option value="low">镜阵低空</option><option value="tower">塔顶环绕</option>
+              <option value="mirror">单镜跟踪</option><option value="hotspot">热点反查</option>
+              <option value="salt">盐路透视</option><option value="free">自由漫游</option>
+            </select>
+            <button type="button" id="scene-expand" class="icon-button" title="全屏" aria-label="镜场全屏"><svg class="icon"><use href="/icons.svg#expand"/></svg></button>
+          </div>
+        </div>
+        <div class="scene-stage" id="stage">
+          <canvas id="field-canvas" aria-label="三维镜场，拖动旋转，滚轮缩放。可点击定日镜或管屏"></canvas>
+          <canvas id="alternate-canvas" aria-label="同轮建议分支三维镜场" hidden></canvas>
+          <div class="stage-guide"><span><i></i><b id="scene-mode">等待画面</b></span><span id="scene-renderer">WEBGL</span></div>
+          <div id="scene-empty" class="scene-empty"><svg class="icon"><use href="/icons.svg#field"/></svg><b>正在读取工程镜位</b><span>采样就绪后自动显示</span></div>
+          <div class="scene-compass" title="近似真北" aria-hidden="true"><span>北</span><svg viewBox="0 0 32 32" fill="none"><circle cx="16" cy="16" r="14" stroke="currentColor" stroke-opacity=".32"/><path d="m16 5 6 18-6-4-6 4z" fill="currentColor"/></svg></div>
+          <div class="compare-labels" id="compare-labels" hidden><span>保持当前镜单</span><span>APS 建议镜单</span></div>
+          <div id="scene-hud" class="scene-hud"><span id="hud-sun">太阳 · —</span><span id="hud-dni">DNI · —</span><span id="hud-cloud">云下在投 · —</span></div>
+        </div>
+        <div class="scene-footer">
+          <div class="seg" id="scene-tabs" aria-label="画面时态"><button type="button" data-mode="current" aria-pressed="true">当前</button><button type="button" data-mode="future" aria-pressed="false">预测预演</button></div>
+          <div class="scene-tools"><button type="button" class="text-button" id="ray-toggle" aria-pressed="false"><svg class="icon"><use href="/icons.svg#rays"/></svg><span>抽样光路</span></button><button type="button" class="text-button" id="clean-button" aria-pressed="false"><svg class="icon"><use href="/icons.svg#eye"/></svg><span>纯画面</span></button><a href="#render" class="text-button capture-link" aria-label="在渲染中心封存虚拟片段"><svg class="icon"><use href="/icons.svg#film"/></svg><span>封存画面</span></a></div>
+        </div>
+        <div id="preview-controls" class="preview-controls" hidden></div>
+        <div id="pick-details" class="pick-details" hidden></div>
+      </section>
+      <section class="card heat-card" aria-labelledby="heat-title">
+        <div class="card-head"><div class="title-cluster"><span class="card-symbol"><svg class="icon"><use href="/icons.svg#layers"/></svg></span><div><h2 id="heat-title">吸热器 · 展开图</h2><p id="heat-source">运行网格 · 入射热流按受热面积计</p></div></div><div class="afd-toolbar"><button class="button afd-entry" id="monitor-afd" type="button"><svg class="icon"><use href="/icons.svg#activity"/></svg>AFD 曲线设置</button><select id="layer" class="select small" aria-label="热流图层"><option value="fd">实际 FD</option><option value="afd">允许 AFD</option><option value="ratio">AFD 利用率</option><option value="margin">复核余量</option><option value="material">管屏材质</option></select></div></div>
+        <div class="heat-wrap"><canvas id="heat-map" width="768" height="192" aria-label="吸热器全周热流图，点击网格查看贡献镜" tabindex="0"></canvas>
+          <div class="panel-marks" id="panel-marks" aria-label="选取管屏"></div></div>
+        <div class="card-foot heat-foot"><span id="heat-legend">0 — 1,100 kW/m²</span><button id="hotspot-button" type="button" class="text-button accent">定位最高热流<svg class="icon"><use href="/icons.svg#crosshair"/></svg></button></div>
+      </section>
+      </div>
+      <aside class="right-stack" aria-label="研判和动作摘要">
+        <section class="card assessment-card" aria-labelledby="assessment-title">
+          <div class="card-head">
+            <div class="title-cluster"><span class="card-symbol green"><svg class="icon"><use href="/icons.svg#shield"/></svg></span><div><h2 id="assessment-title">APS 智能研判</h2><p><span id="forecast-range">保持当前镜位的预测</span></p></div></div>
+            <span class="pill neutral" id="horizon">前视 180 秒</span>
+          </div>
+          <div id="assessment"><div class="assessment-message neutral"><i></i><div><b>正在接收采样</b><p>首次光热预测完成后会自动显示。</p></div></div></div>
+          <div class="card-foot"><span id="prediction-age">等待首次发布</span><button type="button" id="basis-button" class="text-button accent">查看依据<svg class="icon"><use href="/icons.svg#arrow-right"/></svg></button></div>
+        </section>
+        <section class="card recent-card" aria-labelledby="recent-title">
+          <div class="card-head"><div class="title-cluster"><span class="card-symbol amber"><svg class="icon"><use href="/icons.svg#activity"/></svg></span><div><h2 id="recent-title">最近动作</h2><p>回执、到位、光热和出口复核</p></div></div><a class="icon-button" href="#actions" aria-label="打开动作追踪"><svg class="icon"><use href="/icons.svg#arrow-right"/></svg></a></div>
+          <div id="recent-action" class="recent-body"><span class="muted">等待动作记录</span></div>
+        </section>
+        <section class="card salt-card" aria-labelledby="salt-title">
+          <div class="card-head"><div class="title-cluster"><span class="card-symbol amber"><svg class="icon"><use href="/icons.svg#water"/></svg></span><div><h2 id="salt-title">双盐路状态</h2><p>每路串联 8 屏 · 交叉流路</p></div></div><div class="seg tight" id="chart-tabs"><button type="button" data-chart="temp" aria-pressed="true">盐温</button><button type="button" data-chart="flow" aria-pressed="false">流量</button></div></div>
+          <div id="salt-branches"></div><div class="chart-key"><span id="past-key">近 5 分钟</span><span id="future-key" hidden>保持镜位预测</span></div>
+          <div class="salt-trend"><canvas id="salt-chart" aria-label="两路历史采样与保持镜位的未来趋势"></canvas></div>
+        </section>
+      </aside>
+    </div>
+  </section>
+  <section id="actions-page" class="workspace" aria-labelledby="actions-title" hidden></section>
+  <section id="day-page" class="workspace" aria-labelledby="day-title" hidden></section>
+  <section id="cases-page" class="workspace" aria-labelledby="cases-title" hidden></section>
+  <section id="render-page" class="workspace" aria-labelledby="render-title" hidden></section>
+  <section id="config-page" class="workspace" aria-labelledby="config-title" hidden></section>
+</main>
+<footer class="shell footer"><span>哈密一期镜场与吸热器实时数字孪生系统 · V5.0 工程研发版</span><span id="footer-notice">限值为模拟值 · 没有设备控制接口</span></footer>
+<dialog id="drawer" aria-labelledby="drawer-title"><div class="drawer-shell">
+ <div class="drawer-head"><div><div class="overline"><i></i> HAMI I</div><h2 id="drawer-title">详情</h2></div><button class="icon-button" id="drawer-close" aria-label="关闭详情" type="button"><svg class="icon"><use href="/icons.svg#x"/></svg></button></div>
+ <div id="drawer-content" class="drawer-content"></div>
+</div></dialog>
+<dialog id="afd-dialog" aria-labelledby="afd-title"></dialog>
+<div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

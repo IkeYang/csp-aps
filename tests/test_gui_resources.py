@@ -66,8 +66,6 @@ def test_worker_count_is_set_in_the_sidebar(monkeypatch, app):
     at.run()
     box = next(n for n in at.sidebar.number_input if n.label.startswith("并行进程数"))
     box.set_value(2).run()
-    assert at.session_state["case_dict"]["layout_opt"]["workers"] == 2
-    assert at.session_state["case_dict"]["annual"]["workers"] == 2
     assert os.environ["CSPAPS_WORKERS"] == "2"  # the depths use it too
     from cspaps.advisor import recommended_workers
 

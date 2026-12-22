@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title><!--TITLE--></title>
+<style>
+:root{--ink:#102d42;--dim:#4a6273;--rule:#d7e3e8;--accent:#007866;--paper:white;--night:#071b2b}
+*{box-sizing:border-box}html{scroll-padding-top:72px}
+body{margin:0;background:#f1f6f8;color:var(--ink);font:16px/1.85 system-ui,"Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums}
+header{position:sticky;top:0;z-index:10;background:var(--night);border-bottom:1px solid #31485b;color:white}
+.top{max-width:1480px;margin:auto;padding:14px 40px;display:flex;align-items:center;gap:30px}
+.brand{font-weight:760;letter-spacing:.06em;white-space:nowrap}.brand span{color:#52e4c8}
+header small{margin-right:auto;color:#ffcb89;font-size:13px}
+header a{color:#c3d9e4;font-size:14px;white-space:nowrap}
+a{color:#006f8e;text-underline-offset:4px;text-decoration-color:#8fb7c3;overflow-wrap:anywhere}
+a:hover{color:#008b71}header a:hover{color:white}
+.shell{max-width:1480px;margin:auto;display:grid;grid-template-columns:265px minmax(0,1fr);gap:32px;padding:32px 40px}
+aside{position:sticky;top:98px;align-self:start;max-height:calc(100vh - 110px);overflow:auto}
+aside p{font-size:12px;letter-spacing:.12em;color:#53798d;margin:0 0 14px 14px}
+nav a{display:block;padding:10px 13px;text-decoration:none;border-left:2px solid #d7e3e9;color:var(--dim);font-size:14px;line-height:1.7}
+nav a.current,nav a:hover{color:var(--accent);border-color:#058f7d;background:#e2f1ef;font-weight:600}
+article{min-width:0;background:var(--paper);border:1px solid var(--rule);border-radius:16px;padding:0 42px 38px;box-shadow:0 10px 30px #20466306}
+.hero{background:linear-gradient(113deg,#102f49,#083f4a);margin:0 -42px 30px;padding:32px 42px 28px;border-radius:15px 15px 0 0;color:white}
+.hero small{display:block;font-size:12px;letter-spacing:.17em;color:#76dece}
+h1{font-size:clamp(24px,2.3vw,35px);line-height:1.4;letter-spacing:.015em;margin:10px 0}
+h2{font-size:23px;line-height:1.5;margin-top:44px;border-top:1px solid var(--rule);padding-top:25px;color:#10344a}
+p{margin:16px 0;color:#2b4859;overflow-wrap:anywhere}strong{color:#0a4654}
+.lead{list-style:none;padding:0;counter-reset:entry}
+li{counter-increment:entry;position:relative;padding:13px 0 13px 45px;border-bottom:1px solid #eaf0f3}
+li:before{position:absolute;left:0;content:"0" counter(entry);color:#008675;font:700 17px/1.8 ui-monospace,monospace}
+.scroll{border:1px solid #d8e3ea;overflow:auto;border-radius:9px;max-height:690px;margin:23px 0}
+table{border-spacing:0;font-size:13.5px;width:100%;line-height:1.6}th,td{padding:10px 14px;text-align:left;white-space:nowrap;border-bottom:1px solid #e4ebef}
+td{color:#284657}th{position:sticky;top:0;color:#34556c;background:#eaf2f5;font-weight:600;z-index:1}
+th:first-child,td:first-child{position:sticky;left:0;border-right:1px solid #e4ebef;font-weight:600;max-width:310px;white-space:normal;overflow-wrap:anywhere}
+td:first-child{background:white}th:first-child{z-index:3}tr:nth-child(even) td{background:#f8fbfc}
+tr:last-child td{border-bottom:0}tr:hover td{background:#ebf7f4}
+td.ok{color:#00795e}td.bad{color:#b33824;font-weight:650}
+figure{margin:28px 0}img{display:block;width:100%;border-radius:8px;border:1px solid var(--rule)}
+figcaption{font-size:13px;color:var(--dim);margin-top:8px;text-align:center}
+@media(max-width:1050px){.shell{display:block;padding:18px 20px}aside{position:static;max-height:none;margin-bottom:14px}aside p{display:none}nav{display:flex;overflow:auto}nav a{white-space:nowrap;padding:6px 12px}.top{padding:10px 18px;gap:16px}}
+@media(max-width:680px){html{scroll-padding-top:110px}.top{padding:9px 12px;gap:4px 20px;flex-wrap:wrap}header small{order:5;width:100%;font-size:11px}.brand{margin-right:auto}article{padding:0 16px 20px}.shell{padding:8px}.hero{margin:0 -16px 14px;padding:22px 16px}body{font-size:15px}h2{font-size:19px}th:first-child,td:first-child{position:static;max-width:136px}li{padding-left:34px}}
+@media print{header,aside{display:none}.shell{display:block;padding:0}article{padding:0;border:none;box-shadow:none}.hero{margin:0;padding:0;background:none;color:var(--ink)}.hero small{color:var(--accent)}.scroll{max-height:none;overflow:visible}figure,tr,h2{break-inside:avoid}h2{break-after:avoid}th,td,th:first-child,td:first-child{white-space:normal;overflow-wrap:anywhere;font-size:8pt;position:static;padding:4px}table{table-layout:fixed}body{background:white;font-size:10pt}}
+</style></head>
+<body id="top">
+<header><div class="top"><div class="brand">HELIOS <span>APS</span></div><small><!--NOTICE--></small><a href="figures/Hami-APS-V3.pdf">组会八图 ↗</a><a href="report.md">Markdown</a></div></header>
+<div class="shell"><aside><p>本次研究　/　目录</p><nav><a href="#top" class="current">五个问题的结论</a><!--NAV--></nav></aside>
+<article><div class="hero"><small>HAMI I　 /　 50 MW　 ·　 OFFLINE STUDY</small><h1><!--TITLE--></h1></div>
+<!--DATA--></article></div>
+<script>
+const pages=[document.body,...document.querySelectorAll('h2')],links=[...document.querySelectorAll('nav a')];
+function syncSection(){let idx=0;pages.forEach((p,i)=>{if(p.getBoundingClientRect().top<130)idx=i});links.forEach((a,i)=>a.classList.toggle('current',i===idx))}
+document.addEventListener('scroll',syncSection,{passive:true});syncSection();
+</script></body></html>

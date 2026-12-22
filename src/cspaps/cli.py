@@ -1,7 +1,6 @@
 """Command line interface: ``cspaps <command> CASE.yaml [options]``.
 
-Exit codes: 0 = done, 2 = the result is not executable / not valid
-(APS status "infeasible", layout capacity shortfall or constraint violation).
+Exit codes: 0 = done, 2 = invalid command or infeasible APS result.
 """
 
 from __future__ import annotations
@@ -47,7 +46,7 @@ def _progress(msg, total=None) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="cspaps", description="Heliostat field layout & aim-point strategy optimisation")
+    p = argparse.ArgumentParser(prog="cspaps", description="Heliostat aim-point strategy (APS) simulation and verification")
     sub = p.add_subparsers(dest="command", required=True)
 
     def add(name, help_):
@@ -61,7 +60,6 @@ def build_parser() -> argparse.ArgumentParser:
                         help="parallel worker processes (-1 = all usable CPUs; default: the case / the depth)")
         return sp
 
-    add("layout", "generate the field layout (CSV + plot)")
     for name, help_ in [("snapshot", "one instant: efficiency breakdown + flux map (default: centre aiming)"),
                         ("aps", "control engine, one instant: optimise and verify aim points")]:
         sp = add(name, help_)
@@ -72,6 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--forecast-dni-map", default=None, help="CSV x,y,dni: highest DNI expected before the next update")
         sp.add_argument("--prev-aims", default=None, help="aims CSV of the last executed plan (matched by id)")
         if name == "aps":
+            sp.add_argument("--afd", nargs="+", help="Hami V3 AFD scenarios, e.g. S3-P0 S1-P3")
             _move_args(sp)
             sp.add_argument("--mode", choices=["fast", "standard", "deep"], default=None,
                             help="depth: fast (one greedy pass) | standard (joint poses + rounding + gap) | "
@@ -82,7 +81,7 @@ def build_parser() -> argparse.ArgumentParser:
                             help="uniformity weight lambda: maximise P_abs - lambda * A_H * std_H (enables uniformity)")
             sp.add_argument("--max-cv", type=float, default=None,
                             help="maximise P_abs subject to CV_2D <= this value (enables uniformity)")
-    sp = add("aps-refine", "problem 1 on nested, finer candidate grids: convergence of the certified optimum")
+    sp = add("aps-refine", "APS on nested, finer candidate grids: convergence of the certified optimum")
     sp.add_argument("--time", required=True)
     sp.add_argument("--azimuth-span", type=float, help="maximum azimuth offset in either direction (deg)")
     sp.add_argument("--dni-map", help="CSV x,y,dni for the fixed field")
@@ -95,62 +94,29 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--no-certify", action="store_true")
     sp.add_argument("--prev-aims", default=None, help="aims CSV of the plant's working state: every point starts from it")
     _move_args(sp)
-    add("realtime", "replay real-time APS under cloud shadows (scenario from the case)")
-    sp = add("annual", "annual energy on the receiver")
-    sp.add_argument("--method", choices=["sun_bins", "sun_grid", "representative_days", "hourly"], default=None)
-    sp.add_argument("--aiming", choices=["center", "kfactor", "greedy", "milp", "subfield"], default=None)
-    sp = add("optimize-layout", "optimise the field layout for constrained annual energy")
-    sp.add_argument("--mode", choices=["fast", "standard", "deep"], default=None,
-                    help="depth of the search and the formal ranking (see `cspaps advise --task search`)")
-    sp.add_argument("--uniformity-weight", type=float, default=None,
-                    help="lambda_L: weight of the circumferential receiver non-uniformity (0 = energy only)")
-    sp.add_argument("--land-weight", type=float, default=None,
-                    help="kappa: MWh_th per hectare and year of J = E - lambda_L Pi - kappa A (A = convex hull of the "
-                         "mirror centres); 0 = land free")
-    sp.add_argument("--max-land-ha", type=float, default=None, help="hard land limit A <= this (ha); 0 = none")
-    sp = add("layout-tradeoff", "annual energy vs circumferential uniformity of the layout over lambda_L")
-    sp.add_argument("--lambdas", type=float, nargs="*", default=None)
-    sp = add("scenarios", "build and save the annual scenario set (sun, hours, spatial DNI map per scenario)")
-    sp.add_argument("--n", type=int, default=None, help="number of scenarios (default scenarios.n_scenarios)")
-    sp = add("scenario-aps", "task 1 for one scenario of a scenario set on one layout (independent score check)")
-    sp.add_argument("--id", required=True, help="scenario ID, e.g. S03")
-    sp.add_argument("--scenarios", default=None, help="saved scenario-set folder (default: build from the case)")
-    sp.add_argument("--layout", default=None, help="layout CSV id,x,y[,z] or 'initial' (default: the case field)")
-    sp = add("layout-value", "rank layouts by V(L) = sum_s h_s (P_s - lambda_L U_s) with per-scenario APS")
-    sp.add_argument("--mode", choices=["fast", "standard", "deep"], default=None,
-                    help="depth of every scenario solve and of the scenario set (see `cspaps advise --task compare`)")
-    sp.add_argument("--layouts", nargs="*", default=None, help="layout CSV files (and/or 'initial')")
-    sp.add_argument("--scenarios", default=None, help="saved scenario-set folder (default: build from the case)")
-    sp.add_argument("--lambda-layout", type=float, default=None, help="outer weight lambda_L (default layout_opt)")
-    sp.add_argument("--land-weight", type=float, default=None, help="kappa of J = V - kappa A (MWh_th per ha and year)")
-    sp.add_argument("--max-land-ha", type=float, default=None, help="hard land limit A <= this (ha); 0 = none")
+    sp = add("realtime", "compute a dynamic APS replay under cloud shadows")
+    sp.add_argument("--time", help="Hami local start time, e.g. 2026-06-21 13:42")
+    sp.add_argument("--dni", type=float, help="Hami initial DNI in W/m²")
+    sp.add_argument("--panel", help="Hami sector to control, E1–E8 or W1–W8")
+    sp.add_argument("--afd", nargs="+", help="Hami V3 AFD scenarios, e.g. S3-P0 S1-P3")
     sp = add("validation-suite", "ray-trace checks: low sun, cloud edge, high-load mixed aiming, near the flux limit")
     sp.add_argument("--states", nargs="*", default=None,
                     choices=["low_sun", "cloud_edge", "mixed_high_load", "near_limit"])
     sp.add_argument("--rays", type=int, default=None, help="MCRT rays per heliostat (default mcrt.rays_per_heliostat)")
     sp.add_argument("--seeds", type=int, default=None, help="independent MCRT seeds (default mcrt.n_seeds)")
     sp.add_argument("--no-soltrace", action="store_true", help="skip the SolTrace export of every plan")
-    sp = add("solver-benchmark", "solvers under the same budget: task-1 methods (inner) or layout searches (outer)")
-    sp.add_argument("--part", choices=["inner", "outer", "both"], default="inner")
-    sp.add_argument("--states", type=int, default=6, help="inner: number of scenarios (largest h x DNI first)")
-    sp.add_argument("--budget", type=float, default=60.0, help="wall-time budget per method (and seed), s")
-    sp.add_argument("--seeds", type=int, nargs="*", default=[1, 2], help="outer: random seeds")
+    sp = add("solver-benchmark", "compare APS solvers under the same time budget")
+    sp.add_argument("--part", choices=["inner"], default="inner", help=argparse.SUPPRESS)
+    sp.add_argument("--states", type=int, default=6, help="number of APS test states")
+    sp.add_argument("--budget", type=float, default=60.0, help="wall-time budget per method (s)")
     sp.add_argument("--limit-factor", type=float, default=None, help="scale every flux limit (make them bind)")
     sp.add_argument("--weight", type=float, default=None, help="inner lambda_APS (default: the case's)")
-    sp = sub.add_parser("replay-layout", help="re-solve a saved layout comparison with its frozen inputs")
-    sp.add_argument("folder")
-    sp.add_argument("--out", default="results")
     sp = add("advise", "which algorithm depth fits the field size and the time budget (fast / standard / deep)")
-    sp.add_argument("--task", choices=["aim", "compare", "search"], default="aim")
+    sp.add_argument("--task", choices=["aim"], default="aim")
     sp.add_argument("--budget-min", type=float, default=15.0, help="time budget per run, minutes")
     sp.add_argument("--heliostats", type=int, default=None, help="what-if: number of heliostats instead of the case's")
     sp = add("calibrate", "measure the time model of the algorithm depths on this computer")
     sp.add_argument("--sizes", type=int, nargs="+", default=[400, 1200], help="field sizes to time (heliostats)")
-    sp = sub.add_parser("rescore", help="recompute V(L) (and J = V - kappa A) from exported scenario_values.csv files "
-                                        "for another lambda_L / land weight")
-    sp.add_argument("folder")
-    sp.add_argument("--lambda-layout", type=float, required=True)
-    sp.add_argument("--land-weight", type=float, default=0.0, help="kappa (MWh_th per ha and year)")
     sp = add("cloud-compare", "one instant before / after a cloud: keep the plan vs re-solve APS")
     sp.add_argument("--time", required=True)
     sp.add_argument("--clouds", type=int, default=2, help="number of cloud shadows")
@@ -173,16 +139,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--rays", type=int, default=None)
     sp.add_argument("--seeds", type=int, default=None)
     add("shading-check", "check shading/blocking screening against brute force")
-    sp = add("sunbins", "representative sun positions for the annual evaluation")
-    sp.add_argument("--bins", type=int, default=None)
-    sp.add_argument("--check", action="store_true", help="annual-energy error of 20/30/40 bins and the grid vs hourly")
     sp = add("fetch-weather", "download hourly DNI for the case's site from NASA POWER (writes CSV + case copy)")
-    sp.add_argument("--year", type=int, default=None, help="calendar year (default: annual.year)")
+    sp.add_argument("--year", type=int, default=None, help="calendar year for the weather file")
     sp = sub.add_parser("engine", help="online control engine as a JSON-lines service on stdin/stdout")
     sp.add_argument("case")
-    sp = sub.add_parser("gui", help="open the graphical interface in the browser")
+    sp = sub.add_parser("gui", help="open Hami APS or the APS interface for a specified case")
     sp.add_argument("case", nargs="?", default=None)
-    sp.add_argument("--port", type=int, help="browser port (auto-select a free port when omitted)")
+    sp.add_argument("--port", type=int, help="browser port (default for Hami: 8765)")
     sp.add_argument("--gpus", default=None,
                     help="GPUs the interface starts with: a number, ids like 0,2,5, 0 (CPU only) or 'all' "
                          "(changeable in the sidebar under 计算资源)")
@@ -209,6 +172,47 @@ def _move_args(sp) -> None:
     sp.add_argument("--max-rotation", type=float, default=None, help="hard limit of the mirror rotation (deg)")
 
 
+def _hami_run(args, case, parser):
+    """Use the sector controller for the plant YAML, including the static comparison."""
+    from datetime import datetime
+
+    from . import hami_dashboard, hami_study
+
+    unsupported = [name for name in ("method", "initial_aim", "move_penalty", "max_shift", "max_rotation",
+                                     "mode", "dni_map", "prev_aims", "forecast_dni_map", "weight", "max_cv")
+                   if getattr(args, name, None) is not None]
+    if unsupported or getattr(args, "no_certify", False):
+        parser.error("哈密一期按扇区求解并复核 AFD 与串联盐路。请使用 --time、--dni 或动态调度的 --panel。")
+    if Path(args.case).resolve() == hami_dashboard.LAYOUT.with_name("case.yaml"):
+        hami_dashboard.ensure_layout()
+    panel = args.panel if getattr(args, "panel", None) is not None else "E2"
+    if panel not in hami_dashboard.PANELS:
+        parser.error("请选择 E1–E8 或 W1–W8 中的一个调度扇区。")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    out = Path(args.out).resolve() / "hami_aps" / "runs" / stamp
+    dynamic = args.command == "realtime"
+    if getattr(args,"afd",None):
+        from .hami_v3.baseline import bootstrap
+        from .hami_v3.common import CASE, sha
+        from .hami_v3.jobs import batch
+        bootstrap()
+        if sha(args.case)!=sha(CASE) or sha(case.resolve(case.field.layout_file))!=sha(CASE.with_name("layout.csv")):
+            parser.error("当前输入与冻结的 B00 镜场或配置不同，请先核对版本。")
+        root=Path(args.out).resolve()/"hami_v3"/"runs"
+        rows=batch(dict(scenarios=args.afd,time=args.time or hami_study.DEFAULT_TIME,
+                        dni=hami_study.DEFAULT_DNI if args.dni is None else args.dni,
+                        panel=panel,mode="dynamic" if dynamic else "static"),root)
+        print(root/rows[0]["experiment"].rsplit("-",1)[0])
+        return int(any("error" in r for r in rows))
+    hami_study.solve(args.case, out, time=args.time or hami_study.DEFAULT_TIME,
+                     dni=hami_study.DEFAULT_DNI if args.dni is None else args.dni,
+                     panel=panel, phase="all" if dynamic else "static")
+    if dynamic:
+        hami_dashboard.export(out, layout=case.resolve(case.field.layout_file))
+    print(f"哈密 APS · {out}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     global _TRACKER
     _safe_console()
@@ -218,8 +222,17 @@ def main(argv: list[str] | None = None) -> int:
     from .progress import ProgressTracker
 
     _TRACKER = ProgressTracker()  # elapsed / remaining times count from the start of this command
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     if args.command == "gui":
+        from . import hami_dashboard
+
+        project_case = hami_dashboard.LAYOUT.with_name("case.yaml")
+        # An editable checkout opens the same station from any working directory.
+        use_hami = Path(args.case).resolve() == project_case if args.case else project_case.is_file()
+        if use_hami:
+            hami_dashboard.open_project(port=args.port)
+            return 0
         if args.gpus is not None:  # the Streamlit process inherits the environment
             from .backend import set_resources
 
@@ -238,32 +251,31 @@ def main(argv: list[str] | None = None) -> int:
         if args.case:
             cmd += ["--case", str(Path(args.case).resolve())]
         return subprocess.call(cmd)
-    if args.command == "replay-layout":
-        return _print(wf.replay_layout_value(args.folder, args.out, progress=_progress))
-    if args.command == "rescore":
-        res = wf.task_rescore(args.folder, args.lambda_layout, args.land_weight)
-        print(json.dumps(res["summary"], indent=2, ensure_ascii=False, default=str))
-        return 0
     if getattr(args, "gpus", None) is not None:
         from .backend import set_resources
 
         g = args.gpus
         set_resources([int(v) for v in str(g).split(",") if v.strip()] if "," in str(g) else g)
     case = load_case(args.case)
+    if case.name == "hami_phase1":
+        if args.command in ("snapshot", "aps", "realtime"):
+            return _hami_run(args, case, parser)
+        parser.error("哈密一期请使用 gui、aps 或 realtime，以联动校核逐格 AFD 和两条交叉串联盐路。")
+    if getattr(args,"afd",None):
+        parser.error("--afd 仅适用于哈密一期镜场。")
+    if args.command == "realtime" and any(v is not None for v in (args.time, args.dni, args.panel)):
+        parser.error("其他算例请在 YAML 的 realtime 分组配置回放工况。")
     if args.command == "engine":
         wf.engine_service(case, sys.stdin, lambda s: (sys.stdout.write(s + "\n"), sys.stdout.flush()))
         return 0
     out = args.out
     if getattr(args, "mode", None):
-        from .advisor import apply_mode
+        from .advisor import _field_size, apply_mode
 
-        from .advisor import _field_size
-
-        task = {"aps": "aim", "layout-value": "compare", "optimize-layout": "search"}[args.command]
-        case = apply_mode(case, task, args.mode, workers=getattr(args, "workers", None), n=_field_size(case, task))
-        _progress(f"depth: {args.mode} ({task})")
-    if getattr(args, "workers", None) is not None:  # scenario-level processes (-1 = all usable CPUs)
-        case.annual.workers = case.layout_opt.workers = int(args.workers)
+        case = apply_mode(case, "aim", args.mode, workers=args.workers, n=_field_size(case, "aim"))
+        _progress(f"depth: {args.mode} (aim)")
+    if getattr(args, "workers", None) is not None:
+        os.environ["CSPAPS_WORKERS"] = str(args.workers)
     for arg, field in (("initial_aim", "initial_aim"), ("move_penalty", "move_penalty_per_m"),
                        ("max_shift", "max_aim_shift_m"), ("max_rotation", "max_rotation_deg")):
         if getattr(args, arg, None) is not None:  # initial state and mirror moves of single-instant runs
@@ -272,10 +284,6 @@ def main(argv: list[str] | None = None) -> int:
         from .config import _validate
 
         _validate(case)  # the overrides above obey the same rules as the YAML
-    if getattr(args, "land_weight", None) is not None:  # J = E - lambda_L Pi - kappa A
-        case.layout_opt.land_weight = float(args.land_weight)
-    if getattr(args, "max_land_ha", None) is not None:
-        case.layout_opt.max_land_ha = float(args.max_land_ha)
     if args.command == "advise":
         from .advisor import recommend
 
@@ -286,12 +294,10 @@ def main(argv: list[str] | None = None) -> int:
         from .advisor import calibrate, calibration_path
 
         cal = calibrate(case, sizes=args.sizes, progress=_progress)
-        print(json.dumps({"written": str(calibration_path()), "aim": cal.aim, "inner": cal.inner,
-                          "prescreen": cal.prescreen, "measured": cal.measured}, indent=2, ensure_ascii=False))
+        print(json.dumps({"written": str(calibration_path()), "aim": cal.aim,
+                          "measured": cal.measured}, indent=2, ensure_ascii=False))
         return 0
-    if args.command == "layout":
-        res = wf.task_layout(case, out)
-    elif args.command in ("snapshot", "aps"):
+    if args.command in ("snapshot", "aps"):
         method = args.method or ("center" if args.command == "snapshot" else case.aps.method)
         certify = None
         if args.command == "aps":
@@ -316,27 +322,8 @@ def main(argv: list[str] | None = None) -> int:
                              certify=not args.no_certify, progress=_progress, prev_aims=args.prev_aims)
     elif args.command == "realtime":
         res = wf.task_realtime(case, out, progress=_progress)
-    elif args.command == "annual":
-        res = wf.task_annual(case, out, method=args.method, aiming=args.aiming, progress=_progress)
-    elif args.command == "optimize-layout":
-        if args.uniformity_weight is not None:
-            case.layout_opt.uniformity_weight = args.uniformity_weight
-        res = wf.task_optimize_layout(case, out, progress=_progress)
     elif args.command == "fetch-weather":
         res = wf.task_fetch_weather(case, out, year=args.year)
-    elif args.command == "layout-tradeoff":
-        res = wf.task_layout_tradeoff(case, out, lambdas=args.lambdas, progress=_progress)
-    elif args.command == "scenarios":
-        res = wf.task_scenarios(case, out, n=args.n)
-    elif args.command == "scenario-aps":
-        res = wf.task_scenario_aps(case, out, args.id, scenarios_dir=args.scenarios, layout=args.layout)
-    elif args.command == "layout-value":
-        names = args.layouts or ["initial"]
-        layouts = {("initial" if v == "initial" else Path(v).stem): v for v in names}
-        if len(layouts) != len(names):
-            raise ValueError("布局文件名重复，请为待比较的布局使用不同的文件名。")
-        res = wf.task_layout_value(case, out, layouts, scenarios_dir=args.scenarios, lam_layout=args.lambda_layout,
-                                   progress=_progress)
     elif args.command == "cloud-compare":
         res = wf.task_cloud_compare(case, out, args.time, n_clouds=args.clouds, seed=args.seed,
                                     radius_m=tuple(args.radius), transmittance=tuple(args.transmittance),
@@ -354,10 +341,8 @@ def main(argv: list[str] | None = None) -> int:
         res = wf.task_validation_suite(case, out, keys=args.states, rays=args.rays, seeds=args.seeds,
                                        soltrace=not args.no_soltrace, progress=_progress)
     elif args.command == "solver-benchmark":
-        res = wf.task_solver_benchmark(case, out, args.part, args.states, args.budget, tuple(args.seeds),
+        res = wf.task_solver_benchmark(case, out, args.part, args.states, args.budget,
                                        limit_factor=args.limit_factor, lam_aps=args.weight, progress=_progress)
-    elif args.command == "sunbins":
-        res = wf.task_sunbins(case, out, n_bins=args.bins, check=args.check)
     else:  # pragma: no cover
         raise AssertionError(args.command)
     return _print(res)

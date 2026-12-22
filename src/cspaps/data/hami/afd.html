@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>哈密一期 · APS 场景与复核</title><style>/*STYLE*/</style></head>
+<body><header>
+<div class="wrap top"><div class="logo"><svg width="34" height="34" viewBox="0 0 44 44" fill="none" aria-hidden="true"><path d="M4 36L22 5L40 36H32L22 18L12 36Z" fill="#54efd6"/><path d="M4 36H40M9 28L22 35L35 28" stroke="#54efd6" stroke-width="2"/><circle cx="22" cy="28" r="3.5" fill="#ffbd6a"/></svg>
+<div>HELIOS <b>APS</b><small>哈密一期　/　50 MW</small></div></div>
+<nav id="modes"><button data-mode="static" class="on">静态瞄准</button><button data-mode="dynamic">动态调度</button></nav>
+<div class="topbuttons"><button id="history">计算记录</button><a id="study" hidden href="/afd/study/report.html" target="_blank" rel="noopener">验收报告 ↗</a><a id="classic" href="/">三维控制台 ↗</a></div></div></header>
+<main class="wrap">
+<div class="mast"><div><div class="kicker">HAMI I　 /　 APS　·　03</div><h1 id="title">AFD 场景</h1></div>
+<div class="notice">模拟 AFD，仅用于研究，未经哈密厂方核准</div></div>
+<div id="editor">
+<div class="presets" id="presets"></div>
+<div class="columns">
+<div class="inputs"><section class="card control"><div class="row"><h2>计算工况</h2><button class="link" id="reset">恢复原型</button></div>
+<div class="pair"><label>起始时刻 · 北京时间<input type="datetime-local" id="stamp" value="2026-06-21T13:42"></label>
+<label>初始 DNI · W/m²<input type="number" min="1" max="1500" value="800" id="dni"></label></div>
+<div id="dynamic" hidden><div class="pair"><label>调点扇区<select id="target"></select></label>
+<label>执行延迟 · s<input type="number" id="delay" value="1" min="0" max="60" step=".1"></label></div>
+<div class="pair"><label>投撤权限<select id="permission"><option value="all">全场</option><option value="local">调点扇区</option><option value="near">调点扇区及邻区</option></select></label>
+<label>云散过程<select id="ramp"><option value="0">阶跃恢复</option><option value="15">15 秒恢复</option><option value="45">45 秒恢复</option></select></label></div>
+<label>调度模式<select id="strategy"><option value="D3">D3 · 调点与投撤</option><option value="D0">D0 · 全部保持</option><option value="D1">D1 · 只投撤</option><option value="D2">D2 · 只调点</option><option value="D4">D4 · 提前预留</option></select></label>
+<div class="pair"><label>采样相位<select id="phase"><option value="-0.001">采样前 0.001 秒</option><option value="0.001">采样后 0.001 秒</option><option value="5">采样后 5 秒</option><option value="10">采样后 10 秒</option><option value="14.9">采样后 14.9 秒</option></select></label><label id="reserveBox" hidden>晴空恢复预留<input id="reserve" type="number" min="0" max="1" step=".05" value=".4"></label></div>
+<small>合成云散 · 15 s 调度 · 动作按端点切换，扫掠路径待校核</small></div>
+<label>初始镜单<select id="initial"><option value="recompute_static">按新场景重新求解</option><option value="fixed_old">固定旧镜单跨场景复核 · 压力测试</option></select></label>
+<label id="refBox" hidden>镜单来源<select id="reference"><option value="">B00 · 旧原型静态镜单</option></select></label>
+<details id="advanced"><summary>高级设置</summary>
+<div class="pair"><label>限制程度<select id="level"></select></label><label>曲线形状<select id="profile"></select></label></div>
+<div class="pair"><label>变化幅度 β<select id="beta"><option>0</option><option>0.05</option><option selected>0.10</option><option>0.15</option><option>0.20</option></select></label><label>应用范围<select id="scope"><option value="all_panels">全场 16 屏</option><option value="E1">仅 E1</option><option value="set">指定管屏</option></select></label></div>
+<div class="checkgrid" id="scopeSet" hidden></div>
+<div class="pair"><label>背景限值<select id="background"></select></label><label>来源<select id="source"><option value="synthetic">研究预设</option><option value="custom">自定义均值</option><option value="csv">CSV 曲线</option><option disabled>核准表 · 尚未提供</option></select></label></div>
+<label id="meanBox" hidden>自定义 L₀ · kW/m²<input id="mean" type="number" min="0.01" value="1000"></label>
+<label id="csvBox" hidden>导入 CSV · panel,u,value,unit,type,forbidden<input id="upload" type="file" accept=".csv"><small>absolute 使用 kW/m2，shape 使用 1。逐屏覆盖 0 至 1。</small></label>
+<label>热状态敏感性试验<select id="modifier"><option value="off_fixed">关闭 · 固定曲线</option><option value="temperature">只随盐温</option><option value="flow">只随流量</option><option value="combined">盐温与流量联合</option></select></label>
+<div class="pair" id="coef" hidden><label>温度系数 a<input type="number" id="a" value=".1" step=".01"></label><label>流量系数 b<input type="number" id="b" value=".1" step=".01"></label></div>
+<div id="previewState" hidden><label class="check"><input id="withState" type="checkbox">指定温度和流量预览降额</label>
+<div class="pair" id="stateValues" hidden><label>屏均盐温 · ℃<input id="previewT" type="number" step=".1" value="427.5"></label><label>分路流量 · kg/s<input id="previewM" type="number" step=".1" value="213.4"></label></div>
+<small>只用于预览。求解时沿两路盐流更新实际温度与流量。</small></div>
+<div class="row tools"><button id="restore">恢复选中预设</button><button id="save">另存为自定义</button></div>
+<label>本机自定义场景<select id="custom"><option value="">选择已保存场景</option></select></label>
+</details>
+<details id="batch"><summary>批量对比 <span id="count"></span></summary><div id="levels" class="checkgrid"></div><div id="shapes" class="checkgrid"></div><div id="scopes" class="checkgrid"></div>
+<button class="link" id="all25">选择全部 25 种组合</button></details>
+</section>
+<section class="card routes">
+  <div class="row"><h2>双路串联</h2><small id="routeHint">点选管屏预览</small></div>
+  <div id="circuit"></div>
+  <div class="routeKey"><span>所选限值</span><span>背景限值</span><span>交叉换侧</span></div>
+  <small id="panelHint"></small>
+</section></div>
+<section class="card plot">
+<div class="row"><h2>入射限值曲线</h2><div class="inline"><label class="check"><input id="over" type="checkbox">叠加五档</label><select id="panel" aria-label="预览管屏"></select></div></div>
+<div id="previewtag"></div><div class="chart"><canvas id="curve" aria-label="原始 AFD、工作线和复核线随高度变化"></canvas></div>
+<div class="legend"><span>原始 AFD</span><span>工作线</span><span>复核线</span><span id="unit">入射 kW/m²</span></div>
+<div class="readout" id="values"></div>
+<div class="range"><span>屏底</span><input id="u" type="range" min="0" max="1" step="0.001" value=".5" aria-label="相对高度"><span>屏顶</span></div>
+<div class="action"><div><strong id="desc"></strong><small id="desc2"></small></div><button class="accent" id="go">开始计算</button></div>
+<div id="feedback" role="status"></div>
+</section></div></div>
+<div class="strip" id="change" hidden>配置已变更，需重新计算。下方保留上次结果。</div>
+<section id="results" hidden>
+<div class="mast"><div><div class="kicker" id="runID"></div><h2 id="resultHead"></h2></div><div class="inline" id="exports"></div></div>
+<div class="strip" id="outcome"></div><div id="limitsInfo"></div>
+<div class="card panelCard"><div class="row"><h2>管屏展开图</h2><div class="inline" id="layers"></div></div>
+<div id="timecontrols" hidden><button id="play">播放</button><input id="seek" type="range" min="0" value="0" aria-label="事件回放进度"><strong id="time"></strong></div>
+<div id="eventPanel" hidden><div class="eventCue" id="cue"></div>
+<div id="jumps" aria-label="关键时刻"></div><div class="trace"><canvas id="trace" aria-label="复核利用率与出口盐温随时间变化，点击跳转至该时刻"></canvas></div>
+<div class="traceLegend"><span>青线　复核线利用率</span><span>橙线　两路最高温度</span><span>虚线　云散起点</span></div>
+<details><summary>三级网格、五档盐库存与动作记录</summary><div id="eventDetails" class="tablewrap"></div></details></div>
+<div id="meshCaption">运行网格 192 × 48　·　全场 16 屏　·　点击热图定位</div>
+<div id="numbers" class="readout"></div>
+<div id="focus" aria-label="本帧极值位置"></div><div class="mapWrap"><canvas id="map" aria-label="全周热流展开图，点选网格查看详情"></canvas></div>
+<div class="mapInfo"><div id="selected"></div><div id="bar"></div></div>
+<div id="extremes" class="tablewrap"></div>
+<div id="boundInfo"></div>
+<details><summary>逐屏点位、盐温和流量 · 动态显示每屏 2,000 kg 档</summary><div class="tablewrap" id="train"></div></details>
+<details><summary>双点验算 · S3-P1</summary><div class="tablewrap" id="twopoint"></div></details>
+</div></section>
+<section class="card hist" id="runs"><div class="row"><h2>计算记录</h2><button class="link" id="reload">刷新</button></div><div id="runlist" class="tablewrap"></div></section>
+<footer>太阳塔瞄准策略　/　离线研究　 ·　中心射线理想命中　 ·　双路各八屏串联</footer>
+</main>
+<script>const BOOT=/*BOOT*/;
+/*APP*/</script></body></html>

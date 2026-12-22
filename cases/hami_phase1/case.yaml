@@ -1,0 +1,54 @@
+# 哈密一期分扇区光学首轮试算。先运行 python scripts/adapt_hami.py 生成本地布局。
+# 默认取 14560 个布局位置中排除 60 面待定镜后的 14500 面。DWG 与 XLSX 坐标已交叉核对，仍需确认图纸版本、现场镜况、测量控制和正式 AFD 限值。
+name: hami_phase1
+site:
+  latitude: 43.61836866666667
+  longitude: 94.96706486111111
+  elevation_m: 713.9787  # 暂取 00 环立柱端板标高中位数，作为本地高程代理
+  timezone: Asia/Shanghai
+
+field:
+  layout_file: layout.csv  # 原序号，近似真东、真北和相对塔基的旋转中心高度，单位 m
+  exclusion_radius: 125
+
+receiver:
+  center: [0, 0, 200]
+  diameter: 14.15
+  height: 15.69  # 受热高度
+  tower_diameter: 25
+  n_panels: 16
+  panel_start_azimuth_deg: 0  # 暂设北为首屏边界，按顺时针编号
+  n_azimuth: 96
+  n_height: 32
+  absorptivity: 0.95  # 暂定
+  flux_limit_basis: incident
+  max_flux_kw_m2: 1000  # 常数 AFD 占位函数，需由热工模型/厂方按屏与高度替换
+
+heliostat:
+  # 以面积 48.5 m² 等效正方形近似五边形分面镜
+  width: 6.96419413859206
+  height: 6.96419413859206
+  pivot_height: 4.62  # 离地高度。layout.csv 已含 z，读取时不会再次加高
+  reflectivity: 0.93
+  slope_error_mrad: 1.6  # 暂按每轴法向标准差解释
+  # 中心射线理想命中，保留镜面斜率及太阳视角带来的有限光斑
+  cleanliness: 0.97
+  tracking_error_mrad: 0.0
+  specular_error_mrad: 0.0
+  focusing: slant_range
+
+sun:
+  shape: gaussian
+  sigma_mrad: 2.51
+  dni_model: meinel
+weather:
+  source: clear_sky
+atmosphere:
+  model: vittitoe_biggs_clear
+shading:
+  enabled: false  # 分扇区算例暂不计镜间阴影和遮挡
+  n_points: 5
+  tower_shadow: true
+aps:
+  method: greedy
+  safety_margin: 0.05

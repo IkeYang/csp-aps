@@ -31,7 +31,7 @@ MODES = ("fast", "standard", "deep")
 MODE_ZH = {"fast": "快速", "standard": "标准", "deep": "深度思考"}
 MODE_ICON = {"fast": "⚡", "standard": "◎", "deep": "◆"}
 TASKS = ("aim", "compare", "search")
-TASK_ZH = {"aim": "问题一 · 单时刻瞄准", "compare": "问题二 · 比较已有布局", "search": "问题二 · 搜索新布局"}
+TASK_ZH = {"aim": "APS · 单时刻瞄准", "compare": "问题二 · 比较已有布局", "search": "问题二 · 搜索新布局"}
 
 # what each depth means, in the user's words (shown next to the option)
 MODE_TEXT = {
@@ -60,8 +60,8 @@ MODE_TEXT = {
 TIERS = (
     ("tiny", 0, "验证级", "姿态组合很少，可以穷举全部组合，给出含镜间遮挡的候选集全局最优。用于验证和教学。"),
     ("small", 1_000, "小规模", "单个工况几秒。每一档都很快，时间预算宽松时直接用深度思考。"),
-    ("medium", 5_000, "中等规模", "单个工况十几秒到半分钟。年度比较要算几十个工况，档位之间的时间差别明显。"),
-    ("large", math.inf, "大规模", "单个工况分钟级。年度布局依靠多核并行和分级保真（先粗后精），深度思考需要较长预算。"),
+    ("medium", 5_000, "中等规模", "单个工况约十几秒到半分钟，推荐先用标准档。"),
+    ("large", math.inf, "大规模", "单个工况可能需要几分钟，先用快速档检查点位和 AFD 余量。"),
 )
 
 
@@ -378,10 +378,7 @@ def calibrate(case: Case, sizes=(400, 1200), out: str | Path | None = None, prog
 
     import numpy as np
 
-    from . import sun
     from .field import build_field
-    from .layout_value import inner_settings, solve_instant
-    from .simulate import annual
     from .workflows import task_aim
 
     say = progress or (lambda m: None)
@@ -398,34 +395,22 @@ def calibrate(case: Case, sizes=(400, 1200), out: str | Path | None = None, prog
         c.field.boundary = None
         fld = build_field(c)
         row = {"n": fld.n}
-        el, az, dni = 45.0, 180.0, 900.0
+        dni = 900.0
         with tempfile.TemporaryDirectory() as tmp:
             for m in MODES:
-                say(f"calibration {fld.n} mirrors: problem 1, {m}")
+                say(f"calibration {fld.n} mirrors: APS, {m}")
                 cm = apply_mode(c, "aim", m)
                 cm.field.layout_file = None
                 cm.weather.source = "clear_sky"
                 t0 = _time.perf_counter()
                 task_aim(cm, tmp, "2025-03-20 12:00", dni=dni)
                 row[f"aim_{m}"] = _time.perf_counter() - t0
-        for m in MODES:
-            say(f"calibration {fld.n} mirrors: one scenario of the formal value, {m}")
-            cm = apply_mode(c, "search", m)
-            t0 = _time.perf_counter()
-            solve_instant(cm, fld, el, az, dni, inner_settings(cm), keep_flux=False)
-            row[f"inner_{m}"] = _time.perf_counter() - t0
-        say(f"calibration {fld.n} mirrors: centre-aim annual pre-screen")
-        states = sun.Samples(np.full(4, el), np.linspace(120, 240, 4), np.full(4, dni), np.full(4, 100.0))
-        t0 = _time.perf_counter()
-        annual(c, fld, samples=states, aiming="center", with_flux=False, workers=1)
-        row["prescreen_per_state"] = (_time.perf_counter() - t0) / len(states)
         rows.append(row)
 
     def fit(key):
         return fit_power([r["n"] for r in rows], [r[key] for r in rows])
 
-    cal = Calibration(aim={m: fit(f"aim_{m}") for m in MODES}, inner={m: fit(f"inner_{m}") for m in MODES},
-                      prescreen=fit("prescreen_per_state"),
+    cal = Calibration(aim={m: fit(f"aim_{m}") for m in MODES},
                       source=f"measured on this computer ({_time.strftime('%Y-%m-%d')}, {os.cpu_count()} cores)",
                       cores=int(os.cpu_count() or 1), n_max=int(max(r["n"] for r in rows)), measured={"rows": rows})
     if out is not False:

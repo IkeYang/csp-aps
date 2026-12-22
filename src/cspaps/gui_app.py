@@ -1,10 +1,6 @@
 """Graphical interface (Streamlit). Start with ``cspaps gui [CASE.yaml]``.
 
-Workspaces: 总览 (overview), 瞄准优化 (problem 1: aim points at one instant,
-with optimality certificate and the power-uniformity trade-off), 布局优化
-(problem 2: field layout with an upper bound on any layout), 云影回放,
-光学校验, 参数设置, 运行记录 and 方法与理论. Long tasks run in a background
-thread with progress and a cancel button; every run is saved in its own folder.
+Single-state APS, cloud replay and verification for imported cases.
 """
 
 from __future__ import annotations
@@ -31,18 +27,14 @@ import yaml
 
 from cspaps import workflows as wf
 from cspaps.config import _SECTIONS, case_from_dict, load_case
-from cspaps.field import Field, build_field, save_layout_csv
+from cspaps.field import build_field
 from cspaps.clouds import DNI_DEFINITION
 from cspaps.gui_plots import (
-    ab_compare_chart, aim_scene_3d, dni_points_preview, site_preview, dni_map_chart, field_dni_map, field_map, flux_diff_map, history_chart, inner_gap_chart,
-    lambda_sweep_chart, layout_overlay, layout_tradeoff_chart, loss_waterfall, pareto_chart, plant_scene,
-    potential_map_chart, receiver_aims_3d, receiver_aims_map, receiver_map, receiver_rose, refinement_chart,
-    replay_timeline, scenario_contrib_chart, scenario_sky_chart, state_bars, uniformity_curves,
-    value_decomposition_chart, _viewport,
+    aim_scene_3d, dni_points_preview, site_preview, field_dni_map, field_map, flux_diff_map, loss_waterfall,
+    pareto_chart, plant_scene, receiver_aims_3d, receiver_aims_map, receiver_map, refinement_chart,
+    replay_timeline, state_bars, _viewport,
 )
-from cspaps.layout_opt import validate_layout
-from cspaps.layout_value import value_labels
-from cspaps.tables import export_name, read_user_csv, safe_filename
+from cspaps.tables import read_user_csv, safe_filename
 from cspaps.optics import footprints_at
 from cspaps.resources import demo_case_path
 from cspaps.receiver import build_grid, incident_limit_w_m2, panel_of, surface_normal, surface_point
@@ -62,9 +54,9 @@ DEFAULT_CASE = demo_case_path()  # repository copy, or the copy packaged in the 
 RESULTS = Path.cwd() / "results" / "gui"
 UPLOADS = RESULTS / "_uploads"
 
-PAGES = ["总览", "瞄准优化", "布局优化", "云影回放", "光学校验", "参数设置", "运行记录", "方法与理论"]
-PAGE_LABELS = {"总览": "◎  总览", "瞄准优化": "◉  瞄准优化 · 问题一", "布局优化": "▦  布局优化 · 问题二",
-               "云影回放": "☁  云影对比与回放", "光学校验": "◇  光学校验", "参数设置": "⚙  参数设置",
+PAGES = ["总览", "瞄准优化", "云影回放", "光学校验", "参数设置", "运行记录", "方法与理论"]
+PAGE_LABELS = {"总览": "◎  总览", "瞄准优化": "◉  静态瞄准 · APS",
+               "云影回放": "☁  动态调度 · 云影回放", "光学校验": "◇  光学校验", "参数设置": "⚙  参数设置",
                "运行记录": "☰  运行记录", "方法与理论": "∑  方法与理论"}
 PLOTLY_CONFIG = {"displaylogo": False, "modeBarButtonsToRemove": ["lasso2d", "select2d"]}
 # Blocking input problems found while drawing the current page (the script reruns from the top on every
@@ -76,14 +68,14 @@ _CHART_ARCHIVE_LOCK = threading.Lock()
 SECTION_TITLES = {
     "site": "站址", "receiver": "集热器与管屏", "heliostat": "定日镜", "sun": "太阳", "atmosphere": "大气衰减",
     "weather": "气象数据", "shading": "阴影与遮挡", "field": "镜场", "aps": "瞄准策略 APS",
-    "uniformity": "吸热器均匀受热", "engine": "在线控制引擎", "realtime": "回放（云影）", "annual": "全年计算",
-    "layout_opt": "布置优化", "scenarios": "年度工况与空间 DNI 地图", "mcrt": "蒙特卡洛光线追迹校验",
+    "uniformity": "吸热器均匀受热", "engine": "在线控制引擎", "realtime": "回放（云影）",
+    "mcrt": "蒙特卡洛光线追迹校验",
 }
 LABELS = {
     "site.latitude": "纬度 (°，北为正)", "site.longitude": "经度 (°，东为正)", "site.elevation_m": "海拔 (m)",
     "site.timezone": "时区",
     "receiver.center": "中心点 [x, y, z] (m)", "receiver.diameter": "直径 (m)", "receiver.height": "高度 (m)",
-    "receiver.max_flux_kw_m2": "默认允许通量 (kW/m²)", "receiver.n_azimuth": "周向网格数",
+    "receiver.max_flux_kw_m2": "默认 AFD (kW/m²)", "receiver.n_azimuth": "周向网格数",
     "receiver.n_height": "高度网格数", "receiver.tower_diameter": "塔身直径 (m，空 = 同集热器，0 = 不算塔影)",
     "receiver.tower_height": "塔高：塔顶离地 (m，空 = 吸热器底部)",
     "receiver.absorptivity": "吸收率", "receiver.flux_limit_basis": "限值口径 (incident 入射 / absorbed 吸收)",
@@ -115,14 +107,7 @@ LABELS = {
     "aps.auto_grid": "自动细化求解网格", "aps.max_solver_cells": "求解网格上限",
     "aps.certify": "计算最优性证书（上界与差距）", "aps.certify_time_s": "证书迭代时限 (s)",
     "aps.subfield_sectors": "子场分解扇区数",
-    "aps.certify_rounds": "松弛随机取整次数", "layout_opt.upper_bound": "计算可证上界",
-    "layout_opt.uniformity_weight": "布局均匀度权重 λ_L",
-    "layout_opt.land_weight": "土地权重 κ（MWhₜₕ／（公顷·年），0 = 不计占地）",
-    "layout_opt.max_land_ha": "占地上限 A_max（公顷，0 = 不限）",
-    "layout_opt.land_cost_per_ha_year": "每公顷年化土地成本（用于推荐 κ，0 = 未知）",
-    "layout_opt.heat_value_per_mwh": "每 MWhₜₕ 有用热量的价值（与土地成本同一货币，0 = 未知）",
-    "layout_opt.selection_iterations": "镜位定价迭代次数（搜索阶段）", "layout_opt.uniformity_sectors": "均匀度扇区数（0 = 按管屏）",
-    "uniformity.enabled": "启用均匀度约束", "uniformity.max_cv": "允许二维 CV (ε)",
+    "aps.certify_rounds": "松弛随机取整次数",     "uniformity.enabled": "启用均匀度约束", "uniformity.max_cv": "允许二维 CV (ε)",
     "uniformity.mode": "均匀度目标模式", "uniformity.weight": "均匀度权重 λ",
     "uniformity.panels": "考核管屏 H (YAML 列表，空 = 全部)", "uniformity.z_range": "考核高度范围 [z1, z2]",
     "uniformity.min_load_mw": "考核区最低吸收功率 (MW)", "uniformity.mu_iters": "权重二分次数",
@@ -139,52 +124,7 @@ LABELS = {
     "realtime.clouds": "云列表 (YAML)", "realtime.random_clouds": "随机云设置 (YAML)",
     "realtime.scenario": "场景", "realtime.dni_delay_s": "DNI 数据延迟 (s)", "realtime.dni_dropout_s": "DNI 丢失时段 [起, 止] (s)",
     "realtime.strategies": "对比策略 (YAML)",
-    "annual.method": "计算方法", "annual.n_sun_bins": "代表太阳位置数", "annual.dni_bands": "每个代表点的 DNI 分档数",
-    "annual.grid_elevation_step_deg": "分箱高度角步长 (°)", "annual.grid_azimuth_step_deg": "分箱方位角步长 (°)",
-    "annual.workers": "并行进程 (-1 = 全部)", "annual.year": "年份",
-    "annual.day_of_month": "代表日（每月几号）", "annual.time_step_min": "时间步长 (min)",
-    "annual.min_sun_elevation_deg": "最低太阳高度角 (°)", "annual.aiming": "瞄准方式",
-    "layout_opt.generator": "布置生成器", "layout_opt.n_heliostats": "镜子数量（默认沿用导入镜场）",
-    "layout_opt.bounds": "优化参数范围 (YAML)", "layout_opt.fixed": "固定参数 (YAML)",
-    "layout_opt.search_sampling": "搜索阶段采样", "layout_opt.n_sun_bins": "搜索代表点数",
-    "layout_opt.search_aiming": "布局评价使用的瞄准策略", "layout_opt.uniformity_metric": "布局受热均匀性指标",
     "aps.coupled_exact_limit": "联合姿态穷举规模上限", "aps.coupled_trials": "联合姿态局部搜索次数",
-    "layout_opt.position_trials": "连续镜位微调次数",
-    "layout_opt.review_sampling": "复核阶段采样", "layout_opt.review_n_sun_bins": "复核代表点数",
-    "layout_opt.review_dni_bands": "复核 DNI 分档数", "layout_opt.review_check_hourly": "复核时与逐时对比误差",
-    "layout_opt.min_spacing_factor": "最小镜距系数 (空 = 用 spacing_factor)",
-    "layout_opt.swap_rounds": "换位微调轮数", "layout_opt.swap_fraction": "每轮换位比例",
-    "layout_opt.shading_points": "阴影采样点数", "layout_opt.maxiter": "进化代数", "layout_opt.popsize": "种群规模系数",
-    "layout_opt.seed": "随机种子", "layout_opt.workers": "并行进程 (-1 = 全部)",
-    "layout_opt.refine_top": "复核前几名", "layout_opt.polish_rounds": "局部微调轮数",
-    "layout_opt.ranking": "正式排名口径", "layout_opt.aps_weight": "运行权重 λ_APS（空 = 与评价权重 λ_L 相同）",
-    "layout_opt.baseline": "初始布局对照", "layout_opt.formal_swap_rounds": "正式排名后的换位轮数（按 V 接受）",
-    "layout_opt.formal_position_trials": "按年度 APS 实算的自由镜位试探次数",
-    "layout_opt.ranking_refine_states": "区间重叠时每布局追加求解的工况数",
-    "scenarios.validation_file": "复核工况表（与设计工况共用地图库）",
-    "layout_opt.inner_joint_trials": "每个工况的联合姿态搜索次数", "layout_opt.inner_certify_rounds": "每个工况的松弛取整次数（0 = 关）",
-    "layout_opt.inner_certify_iters": "每个工况的对偶上界迭代数", "layout_opt.dense_check_scenarios": "更密工况复核的工况数（0 = 关）",
-    "layout_opt.cross_check_maps": "云影地图：用独立云图复核胜出布局",
-    "layout_opt.control_variate": "控制变量修正（用全年逐时中心瞄准能量修正代表工况）",
-    "layout_opt.rank_by": "排名依据",
-    "layout_opt.swap_pricing": "正式换位的选镜依据",
-    "layout_opt.inner_reuse": "工况间复用计算",
-    "layout_opt.search_method": "布局搜索方法", "layout_opt.bayes_evaluations": "贝叶斯搜索评估的布局数",
-    "layout_opt.bayes_initial": "贝叶斯初始布局数（0 = 自动）", "layout_opt.bayes_scenarios": "贝叶斯搜索每个布局的工况数",
-    "layout_opt.sector_spacing": "搜索北/东/南/西分扇区镜距",
-    "annual.representative_dni": "代表工况的 DNI 与小时数口径",
-    "scenarios.source": "工况来源", "scenarios.file": "工况表 CSV", "scenarios.n_scenarios": "代表工况数",
-    "scenarios.n_days": "晴空代表日数", "scenarios.clear_sky_model": "晴空 DNI 模型",
-    "scenarios.linke_turbidity": "林克浑浊度（空 = 站址气候值；一个数或 12 个月值）",
-    "annual.min_dni_w_m2": "工作门槛：最低 DNI (W/m²)",
-    "scenarios.dni_bands": "每个太阳位置的 DNI 分档数", "scenarios.shared_directions": "各地图与 DNI 分档共用太阳方向（可复用光斑响应）", "scenarios.map_model": "空间 DNI 地图模型",
-    "scenarios.map_file": "DNI 地图库 CSV（map_id,x,y,value）", "scenarios.map_unit": "地图单位",
-    "scenarios.map_normalize": "地图归一化", "scenarios.map_assignment": "地图分配到逐时数据的规则",
-    "scenarios.map_sequence": "使用的地图及顺序（YAML 列表，空 = 全部）", "scenarios.map_include_uniform": "加入全场均匀 DNI 作兼容工况",
-    "scenarios.map_cell_m": "地图栅格尺寸 (m)", "scenarios.map_contrast": "亮暗对比 ±c", "scenarios.map_axis_deg": "亮侧方向（罗盘方位 °）",
-    "scenarios.map_edge_m": "半场分界过渡宽度 (m)", "scenarios.cloud_maps": "云影地图张数", "scenarios.cloud_n": "每张地图的云数",
-    "scenarios.cloud_radius_m": "云影半径范围 [小, 大] (m)", "scenarios.cloud_transmittance": "云影透过率范围 [小, 大]",
-    "scenarios.seed": "随机种子",
     "mcrt.rays_per_heliostat": "每面镜子光线数", "mcrt.seed": "随机种子", "mcrt.n_seeds": "重复次数（种子数）",
     "mcrt.tracking_mode": "跟踪误差 (per_ray 统计 / per_heliostat 逐镜偏置)",
 }
@@ -194,32 +134,15 @@ CHOICES = {
     "weather.source": ["clear_sky", "file"], "aps.method": ["greedy", "kfactor", "center", "milp", "subfield"],
     "aps.initial_aim": ["spread", "center", "none", "kfactor"],
     "uniformity.mode": ["cv_limit", "weighted"],
-    "annual.method": ["sun_bins", "sun_grid", "representative_days", "hourly"],
-    "annual.aiming": ["center", "greedy", "kfactor"], "layout_opt.generator": ["radial_staggered", "biomimetic"],
-    "layout_opt.search_sampling": ["sun_bins", "sun_grid", "hourly"],
-    "layout_opt.uniformity_metric": ["circumferential", "surface"],
-    "layout_opt.search_aiming": ["auto", "center", "greedy", "kfactor"],
-    "layout_opt.review_sampling": ["sun_bins", "sun_grid", "hourly"],
     "receiver.flux_limit_basis": ["incident", "absorbed"],
     "engine.no_forecast_policy": ["clear_sky", "current"], "engine.stale_policy": ["clear_sky", "last"],
     "engine.fallback": ["hold_or_defocus", "defocus", "none"],
     "realtime.scenario": ["clouds", "moving_edge", "sudden_clear"],
     "mcrt.tracking_mode": ["per_ray", "per_heliostat"],
-    "layout_opt.ranking": ["aps_value", "legacy"], "layout_opt.baseline": ["initial", "none"],
-    "scenarios.source": ["clear_sky_days", "weather", "file"], "scenarios.clear_sky_model": ["ineichen", "meinel"],
-    "scenarios.map_model": ["uniform", "half_swap", "gradient", "clouds", "file"],
-    "scenarios.map_unit": ["factor", "w_m2"], "scenarios.map_normalize": ["site_mean", "none"],
-    "scenarios.map_assignment": ["by_day", "single"],
-    "annual.representative_dni": ["time_mean", "energy_weighted"],
-    "layout_opt.rank_by": ["value", "value_cv"],
-    "layout_opt.swap_pricing": ["energy", "dual"],
-    "layout_opt.inner_reuse": ["responses", "full", "off"],
-    "layout_opt.search_method": ["de", "bayes"],
 }
 CHOICE_LABELS = {
     "aps.initial_aim": {"spread": "均布瞄准（推荐）", "center": "全部瞄中心", "none": "不设初始状态（纯功率）",
                         "kfactor": "瞄准因子（上下两条带）"},
-    "layout_opt.uniformity_metric": {"circumferential": "管屏之间（周向）", "surface": "整个考核区（二维热流）"},
     "sun.shape": {"gaussian": "高斯太阳盘", "pillbox": "均匀圆盘"},
     "sun.dni_model": {"meinel": "Meinel 晴空模型", "constant": "固定 DNI"},
     "atmosphere.model": {"vittitoe_biggs_clear": "清澈大气", "vittitoe_biggs_hazy": "霾天大气",
@@ -228,37 +151,12 @@ CHOICE_LABELS = {
     "aps.method": {"greedy": "贪心 APS（推荐）", "kfactor": "瞄准因子法", "center": "中心瞄准基准",
                    "milp": "混合整数精确法（小镜场）", "subfield": "子场分解（可并行）"},
     "uniformity.mode": {"cv_limit": "CV 上限约束", "weighted": "固定权重折中"},
-    "annual.method": {"sun_bins": "DNI 加权代表太阳位置", "sun_grid": "太阳角度分箱",
-                      "representative_days": "每月代表日", "hourly": "逐时复算"},
-    "annual.aiming": {"center": "中心瞄准", "greedy": "贪心 APS", "kfactor": "瞄准因子法"},
-    "layout_opt.search_aiming": {"auto": "自动（启用均匀度时用 APS）", "center": "中心瞄准快速搜索",
-                                 "greedy": "贪心 APS 搜索", "kfactor": "瞄准因子 APS 搜索"},
-    "layout_opt.generator": {"radial_staggered": "径向交错布局", "biomimetic": "仿生螺旋布局"},
-    "layout_opt.search_sampling": {"sun_bins": "DNI 加权代表太阳位置", "sun_grid": "太阳角度分箱", "hourly": "逐时"},
-    "layout_opt.review_sampling": {"sun_bins": "DNI 加权代表太阳位置", "sun_grid": "太阳角度分箱", "hourly": "逐时"},
     "realtime.scenario": {"clouds": "随机云影", "moving_edge": "移动云边", "sudden_clear": "云层突然移开"},
     "engine.no_forecast_policy": {"clear_sky": "晴空 DNI 保守约束", "current": "使用当前 DNI"},
     "engine.stale_policy": {"clear_sky": "晴空 DNI 保守约束", "last": "沿用最近有效数据"},
     "engine.fallback": {"hold_or_defocus": "保持安全旧方案，否则散焦", "defocus": "散焦超限贡献镜", "none": "不自动回退"},
     "receiver.flux_limit_basis": {"incident": "按入射热流限制", "absorbed": "按吸收热流限制"},
     "mcrt.tracking_mode": {"per_ray": "每条光线随机误差", "per_heliostat": "每面镜固定偏差"},
-    "layout_opt.ranking": {"aps_value": "逐工况 APS 年度价值 V(L)（推荐）", "legacy": "0.4 版复核口径"},
-    "layout_opt.baseline": {"initial": "把初始镜场一起排名", "none": "不对照"},
-    "scenarios.source": {"clear_sky_days": "晴空代表日（设计基线）", "weather": "由站址气象年生成（敏感性分析）",
-                         "file": "导入工况表"},
-    "scenarios.clear_sky_model": {"ineichen": "Ineichen–Perez（日期、海拔、当地典型浑浊度）", "meinel": "Meinel（只随高度角）"},
-    "scenarios.map_model": {"uniform": "全场均匀（兼容）", "half_swap": "左右半场亮暗 + 互换", "gradient": "线性梯度 + 反向",
-                            "clouds": "随机云影", "file": "导入地图库"},
-    "scenarios.map_unit": {"factor": "倍数（乘工况 DNI）", "w_m2": "绝对 DNI (W/m²)"},
-    "scenarios.map_normalize": {"site_mean": "场地平均 = 1（只重新分配）", "none": "不归一化"},
-    "scenarios.map_assignment": {"by_day": "逐日轮换", "single": "只用第一张"},
-    "layout_opt.rank_by": {"value": "代表工况上的正式 V", "value_cv": "控制变量修正后的全年估计"},
-    "layout_opt.swap_pricing": {"energy": "按能量（低产镜换出，中心瞄准高产镜位换入）",
-                                "dual": "按通量价格（上界乘子给空闲镜位定价，考虑吸热器拥挤）"},
-    "layout_opt.inner_reuse": {"responses": "同方向共用光斑响应（结果不变）", "full": "再复用方案与热启动（更快）",
-                               "off": "每个工况从头计算"},
-    "layout_opt.search_method": {"de": "差分进化（中心瞄准初筛）", "bayes": "贝叶斯优化（直接按少量工况的正式 V）"},
-    "annual.representative_dni": {"time_mean": "实际小时 + 时间平均 DNI（推荐）", "energy_weighted": "辐照等效小时 + 能量加权 DNI（0.5.0 口径）"},
 }
 HELP = {
     "site.latitude": "场址纬度，北纬为正。用于计算太阳高度角和方位角。",
@@ -282,34 +180,13 @@ HELP = {
     "uniformity.panels": "参与均匀度统计和优化的管屏编号，从 1 开始。留空表示整个圆柱表面。",
     "uniformity.z_range": "考核区域高度 [最低 z, 最高 z]，单位米。留空表示吸热器全高。",
     "uniformity.min_load_mw": "考核区域最低吸收功率。未达到时该运行状态按不满足目标处理。",
-    "annual.n_sun_bins": "把全年有效太阳状态压缩成代表点以加速估算。代表点越多，计算越慢，采样误差通常越小。",
-    "annual.dni_bands": "每个太阳方向再按 DNI 强弱拆分工况。受通量限制的 APS 建议大于 1。",
-    "layout_opt.n_heliostats": "希望最终布置的镜面数量。导入镜场且未设置时沿用原镜数；场地无法容纳时会报告缺额。",
-    "layout_opt.search_aiming": "中心瞄准按理论吸热量扣除均匀度惩罚复排。选用 APS 时按运行可行能量和实际姿态的均匀度复排。",
-    "layout_opt.refine_top": "对搜索阶段排名靠前的布局运行完整 APS 年收益复核。",
     "engine.max_slew_deg_s": "镜面法向最大转速，用于排除本控制周期内物理上来不及到达的瞄准点。",
     "realtime.step_s": "在线引擎每隔这么久算一次新方案；新方案下一个控制时刻才生效（一个周期的延迟）。",
     "realtime.substep_s": "两个控制时刻之间，方案保持不变而云在移动：每隔这么久按真实 DNI 重新计算一次热流并在细网格上复核，云散、云来的瞬间不会被漏掉，动画也更连贯。间隔越小越准、越慢；0 = 只在控制时刻计算。",
-    "annual.method": "选用代表工况快速估算，或用全年的逐时天气数据复算。",
-    "annual.aiming": "中心瞄准用于快速基准；APS 算法会在每个太阳工况下重新分配瞄准点。",
-    "layout_opt.search_sampling": "搜索工况越多通常越准确，但每次布局评估也越慢。",
-    "layout_opt.review_sampling": "用更细的太阳和 DNI 工况复核候选布局。",
-    "layout_opt.bounds": "生成器参数搜索范围，使用 YAML 映射，例如 radial_spacing: [0.9, 1.4]。",
-    "layout_opt.fixed": "固定的镜场生成参数，使用 YAML 映射，例如 spacing_factor: 1.1。",
-    "field.generator": "径向交错或仿生螺旋镜场生成参数。先在指定范围内产生候选镜位，再由布局搜索调整系数。",
+    "field.generator": "径向交错或仿生螺旋镜场生成参数。在指定范围内生成用于 APS 试算的镜位。",
     "field.boundary": "场地多边形顶点按 x 东向、y 北向填写米制坐标，例如 [[-420,-300],[420,-300],[420,480],[-420,480]]。",
-    "layout_opt.min_spacing_factor": "最小中心距系数，乘镜面对角线后得到定日镜之间的最小距离。",
-    "layout_opt.swap_rounds": "搜索后的镜位交换轮数；只保留提升 APS 可行年吸收热量的交换。",
     "aps.certify": "用拉格朗日对偶 + Frank–Wolfe 计算任何方案都不可能超过的目标值上界，并用松弛解引导取整改进方案。",
     "aps.certify_rounds": "对松弛解做随机取整的次数；每次取整后修复通量并局部搜索，保留最好的方案。",
-    "layout_opt.upper_bound": "按单镜无干扰年潜力与圆盘最密堆积计算任意布局的年能量上界，给出最优性差距。",
-    "layout_opt.uniformity_weight": "吸热器周向受热不均匀的惩罚权重。0 = 只追求全年能量（高纬度下镜场会集中在塔北侧）；"
-                                    "越大镜场越环绕吸热器，吸热器各朝向受热越均匀。",
-    "layout_opt.land_weight": "布局目标 J = E − λ_L·Π − κ·A：A 是全部镜心的凸包面积（公顷），每套布局只算一次。"
-                              "κ = 100 表示每年最多愿意牺牲 100 MWhₜₕ 的等效热量来省一公顷地。布局搜索和最终排名都用 J，"
-                              "逐时瞄准仍用原目标。不知道怎么定时，看布局比较结果里的推荐值和排名切换点。",
-    "layout_opt.max_land_ha": "硬约束 A ≤ A_max：工程上只给这么多地时直接填这里，不必猜土地价格；超出的布局不参与排名。",
-    "layout_opt.land_cost_per_ha_year": "一次性征地费先折算成年成本（例如按年金系数）。与热量价值一起给出时，推荐 κ = 土地年成本 ÷ 热量价值。",
     "heliostat.width": "定日镜反射面宽度（水平方向），单位米。", "heliostat.height": "定日镜反射面高度，单位米。",
     "heliostat.pivot_height": "定日镜旋转中心离地高度，单位米。",
     "receiver.diameter": "圆柱外置式吸热器直径，单位米。", "receiver.height": "吸热器受光段高度，单位米。",
@@ -319,34 +196,6 @@ HELP = {
     "field.exclusion_radius": "塔周不允许布置定日镜的半径（检修通道、塔基础等），单位米。",
     "aps.n_height_levels": "每面镜在吸热器高度方向的候选瞄准层数。层数越多越接近连续瞄准，计算越慢。",
     "aps.azimuth_offsets_deg": "候选瞄准点相对正对方位的周向偏移（度），YAML 列表，例如 [-6, 0, 6]。",
-    "layout_opt.ranking": "推荐“逐工况 APS 年度价值”：每个参与排名的布局在同一组工况上逐个求解问题一，"
-                          "按 V(L) = Σ h_s (P_s − λ_L U_s) 排名。",
-    "layout_opt.aps_weight": "内层权重决定运行时怎样瞄准（P − λ_APS·U）。与外层 λ_L 独立设置。",
-    "layout_opt.baseline": "初始镜场取最靠近塔的 N 面镜，作为同一口径下的对照布局参与排名。",
-    "scenarios.n_scenarios": "按 DNI 能量加权聚类的代表工况数，每个工况带太阳方向、代表小时数和一张场地 DNI 地图。",
-    "scenarios.map_model": "空间 DNI 的建模假设。地图在场地坐标中定义，与布局无关：同一位置读同一 DNI。",
-    "scenarios.map_contrast": "半场或梯度模型的相对亮暗差，0.3 表示亮侧 1.3 倍、暗侧 0.7 倍（归一化前）。",
-    "scenarios.map_normalize": "场地平均 = 1 时地图只在空间上重新分配气象站 DNI，场地全年 DNI 总量不变。",
-    "scenarios.map_assignment": "逐日轮换：第 k 天用第 k mod M 张地图，再在每张地图的小时中聚类代表工况。",
-    "scenarios.n_days": "全年按日期等分成这么多段，每段取中间一天，权重 = 该段天数。20 天覆盖各季节的赤纬和日长；每个代表日保留全部工作小时。",
-    "scenarios.clear_sky_model": "Ineichen–Perez：按日期的地外辐照、站址海拔和当地典型林克浑浊度（pvlib 月气候值，按日插值）计算晴空 DNI。",
-    "annual.min_dni_w_m2": "与最低太阳高度角一起构成统一的工作门槛；冬季早晨太阳低，但达到门槛的小时同样参与评价。",
-    "scenarios.shared_directions": "全年统一聚出一组太阳方向，各地图、各 DNI 分档共用。同一方向的光斑响应只算一次，"
-                                   "配合“再复用方案与热启动”时，限值没起作用的方案可直接用于更低的 DNI 档。更快，工况数大致不变。",
-    "layout_opt.control_variate": "代价低、精度收益大：对每个代表工况，用它所代表的全部逐时小时的中心瞄准能量（不解 APS）"
-                                  "修正代表状态的取样误差。正式 V 不变，另报修正后的全年估计 V_cv。需要气象年逐时数据。",
-    "layout_opt.rank_by": "正式 V（默认，可逐位复算的需求口径）或控制变量修正后的全年估计（更接近逐时真值，排名接近时更可信）。",
-    "layout_opt.inner_reuse": "同方向共用光斑响应：结果与逐个计算逐位相同，默认。再复用方案与热启动：更快，"
-                              "与独立冷启动可能因并列取舍有极小差别。每个工况从头计算：最慢，用于核对。",
-    "layout_opt.swap_pricing": "通量价格（推荐）：用每个工况 APS 上界的乘子给吸热器各网格定“拥挤价格”，空闲镜位按"
-                               "“自身功率 − 价格 × 它加上的热流”定价，看得见哪里已经顶到限值；每轮多花约一个布局的计算量。"
-                               "能量：只按中心瞄准年能量选镜位，快但看不到拥挤。两种都只在重新求解后 V 提高才接受。",
-    "layout_opt.search_method": "差分进化：快，按中心瞄准的理论能量初筛大量布局。贝叶斯优化：深度思考用，"
-                                "直接按少量工况的正式 V 评价每个布局，评价的布局少但每个都算得更真，适合参数少、单次很贵的情形。",
-    "layout_opt.bayes_evaluations": "贝叶斯搜索总共评价的布局数（含初始设计）。每个布局在“贝叶斯搜索每个布局的工况数”个工况上解 APS。",
-    "layout_opt.bayes_scenarios": "低保真评价用的工况数。越少越快；最终入围布局仍在全部代表工况上正式排名。",
-    "layout_opt.sector_spacing": "额外搜索北、东、南、西四个方向的稀疏系数（≥ 1，只删镜位、不改最小镜距），"
-                                 "让镜场在不同方向疏密不同。搜索维数多 4 个，适合贝叶斯优化或更多代的差分进化。",
 }
 STATE_ZH = {"ready": "仿真计划通过复核", "fallback": "使用保守回退方案", "infeasible": "无可行运行方案",
             "pending": "待计算", "awaiting_confirmation": "待人工确认", "confirmed": "已记录人工确认", "n/a": "—",
@@ -377,7 +226,6 @@ def _load_into_state(data: dict, base_dir: Path, source: dict | None = None) -> 
     st.session_state["demo_data"] = src.get("kind") == "demo"
     st.session_state["case_dict"] = data
     st.session_state["base_dir"] = str(base_dir)
-    st.session_state.pop("layout_defaults_note", None)  # belongs to the previous case
     site, weather = data.get("site") or {}, data.get("weather") or {}
     st.session_state["weather_site"] = (site.get("latitude"), site.get("longitude"), weather.get("file"))
     st.session_state["ver"] = st.session_state.get("ver", 0) + 1
@@ -753,17 +601,6 @@ def _goto(page: str) -> None:
     st.session_state["page"] = page
 
 
-@st.cache_data(show_spinner=False)
-def _annual_dni(case_yaml: str, base_dir: str) -> float | None:
-    from cspaps import sun
-
-    try:
-        case = case_from_dict(yaml.safe_load(case_yaml), base_dir=base_dir)
-        return float(sun.hourly_samples(case).dni_hours)
-    except Exception:  # noqa: BLE001 - informational only
-        return None
-
-
 # --------------------------------------------------------------------------- background jobs
 
 def _input_digest(case, args, options):
@@ -783,12 +620,6 @@ def _input_digest(case, args, options):
     for key in ("dni_map", "forecast_dni_map", "prev_aims"):
         if key in inputs:
             inputs[key] = file_hash(inputs[key])
-    if "layouts" in inputs:
-        inputs["layouts"] = {name: (file_hash(case.resolve(v)) if isinstance(v, (str, Path)) and str(v) != "initial"
-                                    else v) for name, v in inputs["layouts"].items()}
-    if "scenarios_dir" in inputs:
-        folder = Path(inputs["scenarios_dir"])
-        inputs["scenarios_dir"] = [file_hash(folder / name) for name in ("scenarios.csv", "dni_maps.csv", "dni_maps.json")]
     payload = json.dumps([settings, args, inputs], sort_keys=True, default=wf._default)
     return hashlib.sha256(payload.encode()).hexdigest()
 
@@ -871,7 +702,7 @@ def _job_button(key: str, label: str, fn, *args, cancellable: bool = False, help
 
 
 # job key -> depth task of ``_depth_selector`` (whose time estimate the progress display uses)
-DEPTH_TASK_OF_JOB = {"lv": "compare", "single": "aim", "opt": "search"}
+DEPTH_TASK_OF_JOB = {"single": "aim"}
 
 
 @st.fragment(run_every=1.0)
@@ -900,24 +731,7 @@ def _job_status(key: str) -> None:
 
 
 def _progress_zh(msg: str) -> str:
-    import re
-
-    m = re.match(r"APS scenarios (.+): (\d+)/(\d+)$", msg)
-    if m:  # "正在评估布局 B，已完成 8/20 个工况"
-        return f"正在评估{wf.layout_label(m.group(1))}，已完成 {m.group(2)}/{m.group(3)} 个工况"
-    m = re.match(r"APS scenarios, all layouts: (\d+)/(\d+) \((.+) (\d+)/(\d+)\)$", msg)
-    if m:  # several layouts in one pool: "同时评估各布局，已完成 40/669 个工况（布局 B 13/223）"
-        return (f"同时评估各布局，已完成 {m.group(1)}/{m.group(2)} 个工况"
-                f"（{wf.layout_label(m.group(3))} {m.group(4)}/{m.group(5)}）")
-    m = re.match(r"(sampling check|independent cloud maps): (.+) on (\d+) scenarios", msg)
-    if m:
-        what = "更密工况复核" if m.group(1) == "sampling check" else "独立云图复核"
-        return f"{what}：{wf.layout_label(m.group(2))}，{m.group(3)} 个工况"
-    rules = [("certifying", "计算最优性证书：对偶上界与松弛取整"), ("weight ", "权衡曲线 · "),
-             ("formal ranking", "正式排名（逐工况 APS）"), ("formal swap", "按年度价值接受的换位"),
-             ("search sampling", "布局搜索准备"), ("generation", "差分进化 · 第"), ("local refinement", "局部微调"),
-             ("review", "候选复核"), ("swap round", "换位微调"), ("certificate", "计算布局上界与场地潜力图"),
-             ("replay step", "回放步"), ("sun state", "全年工况")]
+    rules = [("certifying", "计算最优性证书"), ("weight ", "权衡曲线"), ("replay step", "回放步")]
     for key, zh in rules:
         if msg.startswith(key):
             return f"{zh} · {msg}"
@@ -989,7 +803,7 @@ def _weather_panel(case, key: str) -> None:
                 info = fetch_power_dni(lat, lon, year, case.site.timezone, path)
             data["weather"] = {"source": "file", "file": str(path)}
             st.session_state["weather_site"] = (lat, lon, str(path))
-            st.session_state["weather_msg"] = (f"已下载 {info['n_hours']} 小时，年 DNI {info['annual_dni_kwh_m2']:,.0f} kWh/m²，"
+            st.session_state["weather_msg"] = (f"已下载 {info['n_hours']} 小时，"
                                                f"峰值 {info['peak_dni_w_m2']:.0f} W/m²")
             st.session_state["ver"] += 1
             st.rerun()
@@ -1072,13 +886,11 @@ def _overview_details(case) -> None:
     except Exception as exc:  # noqa: BLE001
         st.error(f"无法生成镜场：{exc}")
         return
-    dni_year = _annual_dni(case.to_yaml(), st.session_state["base_dir"])
     _kpis([
         ("定日镜", f"{fld.n:,}", "面", f"单镜 {hel.width:g} × {hel.height:g} m"),
         ("总反射面积", f"{fld.n * hel.area / 1e4:,.2f}", "万 m²", f"反射率 {hel.reflectivity:g} × 清洁度 {hel.cleanliness:g}"),
         ("吸热器", f"Ø{rec.diameter:g} × {rec.height:g}", "m", f"中心高 {rec.center[2]:g} m · {rec.n_panels} 块管屏"),
         ("通量上限", f"{rec.max_flux_kw_m2:g}", "kW/m²", f"安全裕度 {case.aps.safety_margin:.0%}"),
-        ("年直射辐照量", f"{dni_year:,.0f}" if dni_year else "—", "kWh/m²", "DNI 全年累计", "navy"),
     ])
     _chart(plant_scene(case, fld.xyz, height=440), "ov_scene")
 
@@ -1090,15 +902,6 @@ TEMPLATES = {
                    "id 为镜子编号；x 向东、y 向北、z 向上，单位 m，原点为塔底；z 为镜面旋转中心高度，可省略（取定日镜参数里的高度）。"),
     "dni_points": ("DNI 测点表 dni_points.csv", "x,y,dni\n-200,-150,820\n180,210,905\n",
                    "x、y 为测点位置（m，塔底为原点）；dni 为" + DNI_DEFINITION + "。测点范围外的镜子取最近测点的值。"),
-    "layouts": ("布局表 layout_A.csv（B 同格式）", "id,x,y,z\n1,-20.0,92.0,5.0\n2,20.0,108.0,5.0\n",
-                "两套布局的镜数应相同；坐标约定同镜位表。"),
-    "scenarios": ("工况清单 scenarios.csv", "scenario_id,time,hours,dni_w_m2,map_id\n"
-                  "S01,2024-03-20 10:00,180,760,clear\nS02,2024-06-21 13:00,220,910,east_cloud\n",
-                  "time 为当地时间（也可以改用 elevation_deg、azimuth_deg 两列直接给太阳方向，°）；hours 为该工况代表的实际小时数（h）；"
-                  "dni_w_m2 为该工况的 DNI（W/m²）；map_id 指向地图库里的一张图，全场相同日照写 uniform。"),
-    "maps": ("DNI 地图库 dni_maps.csv", "map_id,x,y,value\nclear,-500,-500,1.0\nclear,500,-500,1.0\n",
-             "每张地图给出场地上的网格点或至少四个角点（x、y，m）；value 为倍数（乘工况 DNI）或绝对 DNI（W/m²），"
-             "在“地图单位”里选择。地图与布局无关，镜子按自己的位置插值取值。"),
 }
 COORD_NOTE = "坐标约定：以塔底为原点，X 向东，Y 向北，Z 向上，单位 m；方位角从正北顺时针计。"
 
@@ -1118,58 +921,37 @@ def _templates(keys: list[str], key: str) -> None:
                                    key=f"tpl_{key}_{k}", width="stretch")
 
 
-def _start_example(task: str) -> None:
-    """Load the built-in demo for the task (replaces the current case)."""
-    from cspaps.resources import example_path
+def _start_example() -> None:
+    path = DEFAULT_CASE
+    _load_into_state(yaml.safe_load(path.read_text(encoding="utf-8")), path.parent,
+                     {"kind": "demo", "path": str(path)})
+    _start_current()
 
-    if task == "aps":
-        path = DEFAULT_CASE
-        _load_into_state(yaml.safe_load(path.read_text(encoding="utf-8")), path.parent,
-                         {"kind": "demo", "path": str(path)})
-        st.session_state["page"] = "瞄准优化"
-    else:
-        path = example_path("wrong_site/wrong_site.yaml")
-        _load_into_state(yaml.safe_load(path.read_text(encoding="utf-8")), path.parent,
-                         {"kind": "demo", "path": str(path)})
-        st.session_state["page"] = "布局优化"
-        st.session_state["layout_mode"] = "compare"
-        st.session_state["vc_A"] = "case:layout_A.csv"
-        st.session_state["vc_B"] = "case:layout_B.csv"
+
+def _start_current() -> None:
+    st.session_state["page"] = "瞄准优化"
     st.session_state.pop("own_data", None)
 
 
-def _start_current(task: str) -> None:
-    """Go to the task's workspace with the case that is loaded now (nothing replaced)."""
-    st.session_state["page"] = "瞄准优化" if task == "aps" else "布局优化"
-    st.session_state.pop("own_data", None)
-    if task == "layout":
-        st.session_state["layout_mode"] = "compare"
+def _start_own() -> None:
+    _start_current()
+    st.session_state["own_data"] = "aps"
 
 
-def _start_own(task: str) -> None:
-    """The task's workspace with the templates for importing one's own data (the loaded case is kept)."""
-    st.session_state["page"] = "瞄准优化" if task == "aps" else "布局优化"
-    st.session_state["own_data"] = task
-    if task == "layout":
-        st.session_state["layout_mode"] = "compare"
-
-
-def _task_buttons(task: str, case) -> None:
-    """Start buttons of a home task card: the loaded case first, the demo only on request."""
-    key = "aps" if task == "aps" else "layout"
+def _task_buttons(case) -> None:
     if case is not None and not st.session_state.get("demo_data"):
-        st.button(f"▶ 用当前算例开始：{case.name}", key=f"home_{key}_current", type="primary", on_click=_start_current,
-                  args=(task,), width="stretch", help="进入工作区，使用左侧已经载入的算例和它的镜场、气象文件。")
+        st.button(f"▶ 用当前算例开始：{case.name}", key="home_aps_current", type="primary", on_click=_start_current,
+                  width="stretch", help="进入工作区，使用左侧已经载入的算例和它的镜场、气象文件。")
         a, b = st.columns(2)
-        a.button("使用我的数据（模板）", key=f"home_{key}_own", on_click=_start_own, args=(task,), width="stretch",
+        a.button("使用我的数据（模板）", key="home_aps_own", on_click=_start_own, width="stretch",
                  help="进入工作区并显示数据模板；当前算例保持不变。")
-        b.button("改用演示算例试算", key=f"home_{key}_demo", on_click=_start_example, args=(task,), width="stretch",
+        b.button("改用演示算例试算", key="home_aps_demo", on_click=_start_example, width="stretch",
                  help=f"载入内置演示算例，替换当前的 {case.name}（之后可在左侧“载入算例”重新打开）。")
     else:
         a, b = st.columns(2)
-        a.button("用示例试算", key=f"home_{key}_demo", type="primary", on_click=_start_example, args=(task,),
+        a.button("用示例试算", key="home_aps_demo", type="primary", on_click=_start_example,
                  width="stretch", help="载入内置演示算例并进入工作区。")
-        b.button("使用我的数据", key=f"home_{key}_own", on_click=_start_own, args=(task,), width="stretch",
+        b.button("使用我的数据", key="home_aps_own", on_click=_start_own, width="stretch",
                  help="进入工作区并显示数据模板；自己的算例可在左侧“载入算例”打开。")
 
 
@@ -1229,7 +1011,7 @@ def _site_check(case, layouts: dict, key: str, height: int = 500) -> None:
             if k.size:
                 p = np.asarray(xyz)[k[0]]
                 r = float(np.hypot(p[0] - case.receiver.center[0], p[1] - case.receiver.center[1]))
-                rows.append({"布局": label, "镜子编号": sel, "x 东 (m)": round(p[0], 3), "y 北 (m)": round(p[1], 3),
+                rows.append({"镜场": label, "镜子编号": sel, "x 东 (m)": round(p[0], 3), "y 北 (m)": round(p[1], 3),
                              "z 上 (m)": round(p[2], 3), "距塔 (m)": round(r, 1),
                              "镜面 (m)": f"{case.heliostat.width:g} × {case.heliostat.height:g}"})
         if rows:
@@ -1324,393 +1106,37 @@ def _dni_upload_check(case, upload, fld) -> list[str]:
     return []
 
 
-def _preference_controls(case, key: str) -> None:
-    """One control for both layers: "more heat <-> more uniform heating"; hard limits shown apart."""
-    data = st.session_state["case_dict"]
-    ver = st.session_state["ver"]
-    lo_d = data.setdefault("layout_opt", {})
-    uni = data.setdefault("uniformity", {})
-    lam0 = float(case.layout_opt.uniformity_weight)
-    st.markdown("**更重视吸热量 ↔ 更重视受热均匀**")
-    lam = float(st.slider("λ（0 = 只看吸热量；越大越重视受热均匀）", 0.0, 1.0, lam0, 0.05, key=f"{ver}:pref_{key}",
-                          help="得分 = 吸收功率 − λ × 受热不均匀量（A_H·σ_H）。默认运行（怎样瞄准）和评价（怎样排名）用同一个 λ。"))
-    lo_d["uniformity_weight"] = lam
-    uni.update({"enabled": True, "mode": "weighted", "weight": lam})
-    allowed = 1 - case.aps.safety_margin
-    st.caption(f"当前 λ = {lam:.2f}。硬约束不随偏好改变：最大允许热流 {case.receiver.max_flux_kw_m2:g} kW/m²，"
-               f"安全裕度 {case.aps.safety_margin:.0%}（只允许使用上限的 {allowed:.0%}）。")
-    with st.expander("高级：分别设置运行权重和评价权重"):
-        sep = st.checkbox("运行权重 λ_APS 与评价权重 λ_L 分开设置", value=case.layout_opt.aps_weight is not None,
-                          key=f"{ver}:sep_{key}")
-        if sep:
-            lo_d["aps_weight"] = float(st.slider("运行权重 λ_APS（每个工况怎样瞄准）", 0.0, 2.0,
-                                                 float(case.layout_opt.aps_weight if case.layout_opt.aps_weight is not None
-                                                       else lam), 0.05, key=f"{ver}:apsw_{key}"))
-            st.caption("只改评价权重时，已存的瞄准方案可以直接重新计分；改运行权重需要重新求解 APS。")
-        else:
-            lo_d["aps_weight"] = None
-        _fields("aps", ["safety_margin"], n_cols=1)
-
-
-def _trial_section(case, key: str, layout_source, scenarios_dir=None) -> None:
-    """Try the current preference on one scenario before computing the whole year."""
-    try:
-        tbl = _scenario_table(case.to_yaml(), st.session_state["base_dir"])
-    except Exception as exc:  # noqa: BLE001
-        st.caption(f"工况集暂不可用：{exc}")
-        return
-    ids = list(tbl["scenario_id"])
-    default = int(np.argmax(tbl["dni_w_m2"] * tbl["hours"]))
-    c1, c2 = st.columns([1.3, 1])
-    sid = c1.selectbox("选一个工况试算", ids, index=default, key=f"trial_sid_{key}",
-                       format_func=lambda i: f"{i} · {tbl.set_index('scenario_id').loc[i, 'map_id']}")
-    prev = st.session_state.get(f"trial_last_{key}", 0.0)
-    lam = float(case.layout_opt.uniformity_weight)
-    with c2:
-        _job_button(f"trial_{key}", f"试算 λ {prev:.2f} → {lam:.2f}", wf.task_preference_trial, sid,
-                    lambdas=(prev, lam), layout=layout_source, scenarios_dir=scenarios_dir)
-    _job_error(f"trial_{key}")
-    res = st.session_state.get(f"res_trial_{key}")
-    if res:
-        tr = res["summary"]["trials"]
-        a, b = tr[0], tr[-1]
-        st.session_state[f"trial_last_{key}"] = b["lambda"]
-
-        def pct(x, y):
-            return f"{100 * (y / x - 1):+.1f}%" if x else "—"
-
-        _callout("info", f"{res['summary']['scenario_id']}：λ {a['lambda']:.2f} → {b['lambda']:.2f}",
-                 f"吸收功率 {a['p_abs_mw']:.3f} → {b['p_abs_mw']:.3f} MW（{pct(a['p_abs_mw'], b['p_abs_mw'])}）；"
-                 f"最热点 {a['peak_flux_kw_m2']:.0f} → {b['peak_flux_kw_m2']:.0f} kW/m²；"
-                 f"均匀性 CV {_format_number(a['cv_2d'], 3)} → {_format_number(b['cv_2d'], 3)}（越小越均匀）。")
-
-
 def _run_summary(items: list[tuple[str, str]]) -> None:
     _status_header(items)
 
 
-def _layout_options(case) -> dict:
-    opts = {"initial": "初始镜场（最靠近塔的 N 面）"}
-    base = Path(st.session_state["base_dir"])
-    for f in sorted(base.glob("layout*.csv")):
-        opts[f"case:{f.name}"] = f"算例目录里的 {f.name}"
-    if st.session_state.get("res_opt") is not None:
-        opts["opt"] = "本次布局优化的结果"
-    opts["upload"] = "上传布局 CSV"
-    return opts
-
-
-def _layout_from_choice(case, tag: str, choice: str):
-    """(source for task_layout_value, (xyz, ids) for previews, blocker)."""
-    from cspaps.field import read_layout
-
-    if choice == "initial":
-        from cspaps.layout_value import baseline_layout
-
-        n = case.layout_opt.n_heliostats or build_field(case).n
-        b = baseline_layout(case, n)
-        if b is None:
-            return None, None, f"初始镜场少于 {n} 面镜"
-        return "initial", (b[0], b[1]), None
-    if choice == "opt":
-        xyz = st.session_state["res_opt"]["result"].best.xyz
-        return xyz, (xyz, np.arange(1, len(xyz) + 1)), None
-    if choice.startswith("case:"):
-        path = Path(st.session_state["base_dir"]) / choice[5:]
-        xyz, ids = read_layout(path, case.heliostat.pivot_height)
-        return str(path), (xyz, ids if ids is not None else np.arange(1, len(xyz) + 1)), None
-    up = st.session_state.get(f"vc_up_{tag}")
-    if up is None:
-        return None, None, f"请上传布局 {tag}"
-    path = _save_upload(up)
-    try:
-        xyz, ids = read_layout(path, case.heliostat.pivot_height)
-    except Exception as exc:  # noqa: BLE001
-        return None, None, f"布局 {tag} 无法读取：{exc}"
-    return str(path), (xyz, ids if ids is not None else np.arange(1, len(xyz) + 1)), None
-
-
-def _scenario_source_text(case) -> str:
-    """Where the annual scenarios come from, in one line (run summaries)."""
-    sc = case.scenarios
-    if sc.source == "clear_sky_days":
-        return (f"晴空代表日 {sc.n_days} 天 × 逐时（{'Ineichen–Perez' if sc.clear_sky_model == 'ineichen' else 'Meinel'} "
-                f"晴空 DNI，全场同一 DNI）· 结果为晴空年度吸热量与晴空年度综合得分")
-    if sc.source == "file":
-        return f"工况清单 {Path(sc.file).name}"
-    weather = Path(case.weather.file).name if case.weather.source == "file" else "晴空模型"
-    return f"站址气象 {weather} · 地图模型 {sc.map_model}（敏感性分析）"
-
-
-def _scenario_source_inputs(case, key: str) -> list[str]:
-    """Annual scenarios: generated from the station weather, or a scenario list + map library imported in a batch."""
-    from cspaps.dni_maps import load_map_file, model_maps
-    from cspaps.scenarios import check_scenario_table
-
-    data = st.session_state["case_dict"]
-    sc = data.setdefault("scenarios", {})
-    blockers = []
-    options = ["clear_sky_days", "weather", "file"]
-    src = st.radio("工况从哪里来", options,
-                   index=options.index(case.scenarios.source) if case.scenarios.source in options else 0,
-                   horizontal=True, key=f"scen_src_{key}",
-                   format_func={"clear_sky_days": "晴空代表日（设计基线，推荐）",
-                                "weather": "站址气象年 + 空间 DNI（敏感性分析）",
-                                "file": "导入工况清单与 DNI 地图"}.get)
-    if key == "opt":
-        check_file = st.file_uploader("独立复核工况 CSV（可选，共用地图库）", type=["csv"], key="validation_scenarios")
-        if check_file is not None:
-            sc["validation_file"] = str(_save_upload(check_file))
-    if src == "file":
-        sc["source"] = "file"
-        c1, c2 = st.columns(2)
-        up_t = c1.file_uploader("工况清单 CSV", type=["csv"], key=f"scen_tab_{key}")
-        up_m = c2.file_uploader("DNI 地图库 CSV（可选，全场相同日照可省略）", type=["csv"], key=f"scen_maps_{key}")
-        if up_t is not None:
-            sc["file"] = str(_save_upload(up_t))
-        if up_m is not None:
-            sc["map_file"] = str(_save_upload(up_m))
-            sc["map_model"] = "file"
-        _fields("scenarios", ["map_unit"], n_cols=1)
-        if not sc.get("file") and not case.scenarios.file:
-            blockers.append("请导入工况清单")
-            return blockers
-        c2_, _ = _case()
-        if c2_ is None:
-            return blockers
-        try:
-            maps = model_maps(c2_) if c2_.scenarios.map_model != "file" else load_map_file(
-                c2_, c2_.resolve(c2_.scenarios.map_file), c2_.scenarios.map_unit, c2_.scenarios.map_normalize)
-        except Exception as exc:  # noqa: BLE001
-            st.error(f"地图库无法读取：{exc}")
-            return blockers + ["地图库无法读取"]
-        try:
-            table = read_user_csv(c2_.resolve(c2_.scenarios.file), dtype=str, keep_default_na=False)
-        except (OSError, ValueError) as exc:
-            st.error(f"工况清单无法读取：{exc}")
-            return blockers + ["工况清单无法读取"]
-        problems = check_scenario_table(c2_, table, maps, Path(c2_.scenarios.map_file or "地图库").name)
-        for p in problems[:8]:
-            st.error(p["message"])
-        if problems:
-            st.caption("其他已匹配的工况仍可在下方预览；改正后重新导入对应文件即可，已导入的另一份文件会保留。")
-            blockers.append("工况清单或地图库有错误")
-    elif src == "clear_sky_days":
-        sc["source"] = "clear_sky_days"
-        _fields("scenarios", ["n_days", "clear_sky_model"], n_cols=2)
-        _fields("annual", ["time_step_min", "min_sun_elevation_deg", "min_dni_w_m2"], n_cols=3)
-        _callout("info", "晴空年度：只比较镜位本身的全年光学表现",
-                 "全年取若干代表日（按日期等分，覆盖各季节的太阳赤纬和日长），保留每个代表日从早到晚达到工作门槛的全部小时。"
-                 "每小时一个全场共享的晴空 DNI（按站址、日期、时刻和当地典型晴空大气计算），每面镜的余弦、塔影、镜间阴影遮挡和截获仍按"
-                 "各自位置计算。每套布局逐小时求解 APS，按代表日对应的天数加权累计。所有候选布局用完全相同的日期、时段和权重。"
-                 "人为的东西亮暗、移动云影、实测云量和极端天气都不进入布局评分；结果记为“晴空年度吸热量”和“晴空年度综合得分”。")
-    else:
-        sc["source"] = "weather"
-        _callout("warn", "敏感性分析口径",
-                 "气象年口径会把实测云量（DNI 下降）和人为设定的空间 DNI 地图带进布局评分，适合研究“镜位对 DNI 分布有多敏感”，"
-                 "不建议作为布局设计基线。设计基线请选“晴空代表日”。")
-        _fields("scenarios", ["n_scenarios", "map_model"], n_cols=2)
-        model = (sc.get("map_model") or case.scenarios.map_model)
-        if model in ("half_swap", "gradient"):
-            _fields("scenarios", ["map_contrast", "map_axis_deg"], n_cols=2)
-        elif model == "clouds":
-            _fields("scenarios", ["cloud_maps", "cloud_n", "seed"], n_cols=3)
-        if model == "uniform":
-            _callout("info", "本次按全场相同日照估算",
-                     "只有站址气象（一个点的 DNI）时，全场每面镜读同一个 DNI。有测点图或地图库时改用“导入工况清单与 DNI 地图”。")
-    return blockers
-
-
-def _scenario_browser(case, layouts: dict, key: str) -> None:
-    """Scenario list; click a row to preview its map with every mirror's interpolated DNI; click a mirror for its value."""
-    from cspaps.gui_plots import tower_shadow_fraction
-    from cspaps.scenarios import build_scenarios
-
-    try:
-        sset = build_scenarios(case)
-    except Exception as exc:  # noqa: BLE001
-        st.caption(f"工况集暂不可用：{exc}")
-        return
-    t = sset.table()
-    times = sset.example_times or [""] * len(t)
-    view = pd.DataFrame({"工况": t["scenario_id"],
-                         "太阳 高度角 / 方位角 (°)": [f"{e:.1f} / {a:.0f}" for e, a in zip(t["elevation_deg"], t["azimuth_deg"])],
-                         "当地时间（示例）": [str(x)[:16] for x in times], "DNI 地图": t["map_id"],
-                         "代表小时（实际，h）": t["actual_hours"].round(1), "工况 DNI (W/m²)": t["dni_w_m2"].round(0)})
-    rec = sset.record()
-    st.caption(f"{len(t)} 个工况 · 合计代表 {rec['actual_hours']:,.0f} 实际小时 · DNI 年能量 {rec['annual_dni_kwh_m2']:,.0f} kWh/m² · "
-               f"指纹 {rec['fingerprint'][:8]}（比较布局时冻结同一组工况）")
-    ev = st.dataframe(view, hide_index=True, on_select="rerun", selection_mode="single-row", key=f"scen_rows_{key}",
-                      height=240)
-    rows = getattr(getattr(ev, "selection", None), "rows", None) or [0]
-    i = int(rows[0])
-    m = sset.samples.map_of(i)
-    sid = sset.ids[i]
-    l, r = st.columns([1.3, 1])
-    with l:
-        allxyz = [np.asarray(v[0]) for v in layouts.values()]
-        allids = [np.asarray(v[1]) for v in layouts.values()]
-        xyz = np.vstack(allxyz) if allxyz else np.zeros((0, 3))
-        ids = np.concatenate(allids) if allids else np.zeros(0, int)
-        dni = sset.dni_at(i, xyz[:, :2]) if len(xyz) else np.zeros(0)
-        ev2 = _chart(field_dni_map(case, xyz, ids, dni, dni_map=m,
-                                            sun_angles=(sset.samples.elevation[i], sset.samples.azimuth[i]),
-                                            shadow_fraction=tower_shadow_fraction(case, xyz, sset.samples.elevation[i],
-                                                                                  sset.samples.azimuth[i]),
-                                            map_scale=float(sset.samples.dni[i]) if m.unit == "factor" else 1.0,
-                                            title=f"{sid} · 地图 {m.map_id}", cmin=0, height=420),
-                              f"scen_map_{key}_{i}", on_select="rerun", selection_mode=("points",))
-        pick = _selected_id(ev2)
-    with r:
-        st.markdown(f"**{sid}**　{m.description or m.map_id}")
-        st.markdown(f"- 单位：{'倍数 × 工况 DNI' if m.unit == 'factor' else 'DNI (W/m²)'}；{m.normalization}\n"
-                    f"- 插值：{m.interpolation}\n- 坐标系：{m.crs}\n- 来源：{m.source}")
-        if len(xyz):
-            out = ((xyz[:, 0] < m.x[0]) | (xyz[:, 0] > m.x[-1]) | (xyz[:, 1] < m.y[0]) | (xyz[:, 1] > m.y[-1]))
-            if out.any() and m.map_id != "uniform":
-                st.warning(f"{int(out.sum())} 面镜在地图栅格以外，按栅格边缘值外推。")
-        if pick is not None:
-            for label, (lx, lid) in layouts.items():
-                k = np.flatnonzero(np.asarray(lid) == pick)
-                if k.size:
-                    p = np.asarray(lx)[k[0]]
-                    st.info(f"{label} · 镜 {pick}（{p[0]:.1f}, {p[1]:.1f}）m：插值 DNI "
-                            f"{float(sset.dni_at(i, p[None, :2])[0]):.1f} W/m²")
-        else:
-            st.caption("点地图上的一面镜，查看它在这个工况下插值得到的 DNI。")
-
-
-def _compare_workspace(case) -> None:
-    """Compare two given layouts on one set of annual scenarios (the plan's main path for engineers)."""
-    if st.session_state.get("own_data") == "layout":
-        _templates(["layouts", "scenarios", "maps"], "layout")
-    opts = _layout_options(case)
-    with _card("cmp_site"):
-        _section(1, "先确认场地和两套布局", COORD_NOTE)
-        c1, c2 = st.columns(2)
-        with c1:
-            _fields("site", ["latitude", "longitude", "timezone"], n_cols=3)
-            _weather_site_check(_case()[0] or case)
-        with c2:
-            _receiver_center_inputs(case)
-        choices, layouts, blockers = {}, {}, []
-        c1, c2 = st.columns(2)
-        for col, tag in ((c1, "A"), (c2, "B")):
-            with col:
-                keys = list(opts)
-                cur = st.session_state.get(f"vc_{tag}")
-                if cur is not None and cur not in keys:
-                    del st.session_state[f"vc_{tag}"]
-                    cur = None
-                if cur is not None:  # set by an example or an earlier choice: no default index
-                    choices[tag] = st.selectbox(f"布局 {tag}", keys, format_func=opts.get, key=f"vc_{tag}")
-                else:
-                    idx = keys.index("initial") if tag == "B" or len(keys) < 3 else 1
-                    choices[tag] = st.selectbox(f"布局 {tag}", keys, index=idx, format_func=opts.get, key=f"vc_{tag}")
-                if choices[tag] == "upload":
-                    st.file_uploader(f"布局 {tag} CSV（id,x,y[,z]）", type=["csv"], key=f"vc_up_{tag}")
-        sources = {}
-        for tag in ("A", "B"):
-            src, pv, err = _layout_from_choice(case, tag, choices[tag])
-            if err:
-                blockers.append(err)
-            else:
-                sources[tag], layouts[f"布局 {tag}"] = src, pv
-        if layouts:
-            _site_check(case, layouts, "cmp")
-            n = {k: len(v[0]) for k, v in layouts.items()}
-            if len(set(n.values())) > 1:
-                _callout("warn", "两套布局镜数不同", "、".join(f"{k} {v} 面" for k, v in n.items()) +
-                         "。正式排名要求两套布局均达到目标镜数。")
-    with _card("cmp_scen"):
-        _section(2, "看看日照落在哪些镜子上", "工况 = 太阳方向 + 代表小时数 + 场地 DNI 地图。" + DNI_DEFINITION + "。")
-        blockers += _scenario_source_inputs(case, "cmp")
-        c3, _ = _case()
-        if c3 is not None and not blockers:
-            _scenario_browser(c3, layouts, "cmp")
-    with _card("cmp_goal"):
-        _section(3, "用工程语言设定目标", "一个偏好同时控制运行（怎样瞄准）和评价（怎样排名）。")
-        _preference_controls(case, "cmp")
-        c4, _ = _case()
-        if c4 is not None and not blockers and "A" in sources:
-            _trial_section(c4, "cmp", sources["A"])
-    c5, err = _case()
-    with _card("cmp_run"):
-        _section(4, "确认要算什么", "开始前核对规模与口径；计算中可以取消，已完成的工况会保留。")
-        depth = "custom"
-        if c5 is not None and not blockers:
-            depth = _depth_selector(c5, "compare", n_layouts=max(2, len(layouts)))
-            c5, _ = _case()
-        if c5 is not None and not blockers:
-            try:
-                tbl = _scenario_table(c5.to_yaml(), st.session_state["base_dir"])
-                n_s, hrs = len(tbl), float(tbl["actual_hours"].sum())
-            except Exception:  # noqa: BLE001
-                n_s, hrs = 0, 0.0
-            region = ("整个吸热面" if not c5.uniformity.panels and not c5.uniformity.z_range else
-                      f"管屏 {c5.uniformity.panels or '全部'}，高度 {c5.uniformity.z_range or '全高'}")
-            src = _scenario_source_text(c5)
-            _run_summary([("镜数", " / ".join(f"{k} {len(v[0])} 面" for k, v in layouts.items())),
-                          ("工况数", f"{n_s} 个"), ("合计代表小时（实际）", f"{hrs:,.0f} h"), ("数据来源", src),
-                          ("考核区域", region), ("安全裕度", f"{c5.aps.safety_margin:.0%}"),
-                          ("计算深度", _depth_label(depth)),
-                          ("偏好 λ", f"{c5.layout_opt.uniformity_weight:.2f}" +
-                           ("" if c5.layout_opt.aps_weight is None else f"（运行 {c5.layout_opt.aps_weight:.2f}）"))])
-        frozen = None
-        if st.session_state.get("res_opt") is not None:
-            sdir = Path(st.session_state["res_opt"]["run_dir"]) / "formal" / "scenario_set"
-            if sdir.exists() and st.checkbox("沿用本次布局优化冻结的工况集", value=True, key="cmp_frozen"):
-                frozen = str(sdir)
-        digest = _job_button("lv", "▶  按年度价值比较两套布局", wf.task_layout_value, layouts=sources, scenarios_dir=frozen,
-                    blockers=blockers, progress=True, cancellable=True)
-        _job_error("lv")
-    res = st.session_state.get("res_lv")
-    if res is not None:
-        rc = res_case(res)
-        if res.get("input_digest") != digest:
-            _callout("warn", "参数已修改，需要重新计算",
-                     f"下面的结果对应上一次的参数：λ = {rc.layout_opt.uniformity_weight:g}，"
-                     f"工况 {len(res['scenario_set'])} 个，来源 {res['scenario_set'].meta.get('source', '—')}。")
-        for name, problems in res["summary"].get("excluded_layouts", {}).items():
-            st.error(f"{wf.layout_label(name)} 未参与排名 · {'，'.join(problems)}")
-        if res["ranking"].empty:
-            return
-        _render_values(rc, res["values"], res["ranking"], res["scenario_set"], "lv", run_dir=res["run_dir"])
-
-
 def page_overview(case) -> None:
-    _hero("CSP-APS · 塔式光热镜场", "这批镜子该瞄哪里？同样数量的镜子建在哪里？",
-          "从手里的资料出发选一个任务。每个任务都带一份可以直接运行的示例；用自己的数据时先下载对应的模板。",
+    _hero("CSP-APS · 塔式光热镜场", "镜场瞄准策略",
+          "给定镜位和日照条件，检查目标点、吸热功率与 AFD 余量。进入云影回放可评估遮云和云散时的调度。",
           ([case.name] if case else []) + _demo_chip())
     c1, c2 = st.columns(2, gap="large")
     with c1:
-        _task_card("任务一 · 镜子已经装好", "计算瞄准点",
-                   ["镜位表（编号与坐标）、镜面尺寸", "接收器位置和尺寸", "一个时刻的日照条件（站址气象或 DNI 测点）"],
-                   ["逐镜瞄准点", "吸收功率", "接收器热点位置", "距离允许热流上限还有多少"])
-        _task_buttons("aps", case)
+        _task_card("静态 APS", "计算瞄准点",
+                   ["镜位、镜面与吸热器尺寸", "选定时刻的站址气象或 DNI 测点"],
+                   ["逐镜瞄准点与投入状态", "吸收功率、热点与允许热流余量"])
+        _task_buttons(case)
     with c2:
-        _task_card("任务二 · 镜子尚未安装", "比较全年布局",
-                   ["场地边界、镜数与规格", "接收器与站址", "两套布局，或让软件搜索", "全年代表工况（可带 DNI 地图）"],
-                   ["布局 A / B 的全年吸热量", "均匀性扣分与综合得分", "哪些工况决定了胜负"])
-        _task_buttons("layout", case)
-    if case is not None:
-        st.caption(_data_note(case))
+        _task_card("动态 APS", "回放云影调度",
+                   ["当前算例与回放起点", "云影轨迹及控制周期"],
+                   ["云遮与云散前后的功率变化", "热点、散焦和调度指令"])
+        st.button("进入云影回放", key="home_cloud", on_click=_goto, args=("云影回放",),
+                  disabled=case is None, width="stretch")
     if case is None:
         st.warning("当前算例参数无效，请在「参数设置」中修正。")
         return
+    st.caption(_data_note(case))
     with st.expander("当前算例概况与三维视图"):
         _overview_details(case)
-    single, opt = st.session_state.get("res_single"), st.session_state.get("res_opt")
-    if single or opt:
+    if single := st.session_state.get("res_single"):
         _section(None, "本次会话的最新结果")
-        items = []
-        if single:
-            s = single["summary"]
-            items += [("瞄准方案 · 吸收功率", f"{s['absorbed_power_mw']:.2f}", "MW", s["time"][:16].replace("T", " "))]
-        if opt and (opt["summary"].get("formal") or {}).get("winner"):
-            w = opt["summary"]["formal"]["winner_totals"]
-            items += [("布局 · 综合得分", _format_number(w["value_mwh"], 0), "MWh 等效", wf.layout_label(w["name"]))]
-        _kpis(items)
+        summary = single["summary"]
+        _kpis([("瞄准方案 · 吸收功率", f"{summary['absorbed_power_mw']:.2f}", "MW",
+                summary["time"][:16].replace("T", " "))])
 
 
 # --------------------------------------------------------------------------- problem 1: aim points
@@ -1720,7 +1146,7 @@ DNI_SOURCES = {"site": "站址气象（全场均匀 DNI）", "cloud": "云影场
 
 
 def page_aps(case) -> None:
-    _hero("问题一 · 运行调度", "瞄准点优化（APS）",
+    _hero("静态 APS · 运行调度", "瞄准点优化（APS）",
           "在给定镜场与 DNI 工况下，选择每面镜的瞄准位置。"
           "调整均匀性权重或 CV 上限，查看吸收功率、热点"
           "及目标差距。",
@@ -1855,65 +1281,6 @@ def page_aps(case) -> None:
                          f"安全裕度 {done.aps.safety_margin:.0%}）。可以在“调整参数”里改回，或重新计算。")
             _aps_results(res)
     _pareto_section(case, f"{date} {tm}", dni_src, up_now, up_prev)
-    _scenario_check_section(case)
-
-
-@st.cache_data(show_spinner=False)
-def _scenario_table(case_yaml: str, base_dir: str):
-    from cspaps.scenarios import build_scenarios
-
-    case = case_from_dict(yaml.safe_load(case_yaml), base_dir=base_dir)
-    return build_scenarios(case).table()
-
-
-def _scenario_check_section(case) -> None:
-    """Task 1 for one annual scenario (sun + site DNI map) on the current field: the check of a layout score."""
-    with _card("aps_scenario"):
-        _section(5, "年度工况复核（问题二的工况与 DNI 地图）",
-                 "从年度工况集中选一个工况：太阳位置与场地 DNI 地图都来自工况集，各镜按自己的位置读 DNI。"
-                 "求解设置与布局正式排名相同，所得 P、U 与布局工作区该工况的记录逐位一致。")
-        try:
-            tbl = _scenario_table(case.to_yaml(), st.session_state["base_dir"])
-        except Exception as exc:  # noqa: BLE001 - shown to the user
-            st.error(f"无法生成工况集：{exc}")
-            return
-        c1, c2 = st.columns([1.2, 1])
-        sid = c1.selectbox("工况", list(tbl["scenario_id"]), key="scen_pick",
-                           format_func=lambda i: (lambda r: f"{i} · {r['map_id']} · 高度角 {r['elevation_deg']:.0f}° · "
-                                                            f"{r['hours']:.0f} h")(tbl.set_index("scenario_id").loc[i]))
-        c2.caption(f"共 {len(tbl)} 个工况 · 地图 {', '.join(sorted(set(tbl['map_id'])))}")
-        _job_button("scen", "▶  求解该工况", wf.task_scenario_aps, sid)
-        _job_error("scen")
-    res = st.session_state.get("res_scen")
-    if res is None:
-        return
-    _capture_chart_run(res)
-    from cspaps.layout_value import STATUS_ZH, eval_grid_shape
-
-    rec, fld = res["record"], res["field"]
-    p = rec.plan
-    c = res_case(res)
-    nz, na = eval_grid_shape(c)
-    grid = build_grid(c.receiver, na, nz)
-    row = res["summary"]["scenario"]
-    _kpis([("工况", rec.scenario_id, "", f"{rec.map_id} · 代表 {rec.hours:.1f} h · 太阳高度角 {rec.elevation_deg:.1f}°"),
-           ("吸收功率 P", f"{p.p_abs_w / 1e6:.3f}", "MW", STATUS_ZH.get(p.status, p.status)),
-           ("U = A_H·σ_H", f"{p.u_w / 1e6:.3f}", "MW", f"二维 CV {_format_number(p.cv_2d, 3)}"),
-           ("J = P − λ_APS·U", f"{p.objective_w / 1e6:.3f}", "MW", f"差距 ≤ {_pct(p.gap, 2)}"),
-           ("该工况贡献 h·(P − λ_L·U)", f"{row['contribution_mwh']:,.1f}", "MWhₜₕ", f"λ_L = {row['lambda_layout']:g}")])
-    l, r = st.columns(2)
-    with l:
-        _chart(field_dni_map(c, fld.xyz, fld.ids, p.dni, title=f"{rec.scenario_id} 各镜读到的 DNI", cmin=0,
-                             inactive=~p.active, height=420, sun_angles=(rec.elevation_deg, rec.azimuth_deg)), "scen_dni")
-    with r:
-        _chart(receiver_aims_map(c, grid, p.flux, p.aim_azimuth, p.aim_z, p.active, fld.ids, p.dni,
-                                 title="吸热器热流与每面镜中心的瞄准点", height=420, cmin=0,
-                                 spots=_spots(c, fld.xyz, p.aim_azimuth, p.aim_z, rec.elevation_deg, rec.azimuth_deg)),
-               "scen_rec")
-    _chart(aim_scene_3d(c, fld.xyz, p.dni, p.aim_azimuth, p.aim_z, p.active, title="三维示意（抽样光束）", cmin=0,
-                       sun_angles=(rec.elevation_deg, rec.azimuth_deg), beam_power=p.mirror_power_w),
-           "scen_3d")
-    _show_files(res, images=[])
 
 
 def _aps_results(res: dict) -> None:
@@ -2089,15 +1456,14 @@ def _aps_headline(s: dict, case, res: dict, inputs: dict) -> None:
         _callout("bad" if not mc.get("within_limit", True) else "warn", "超出项目安全裕度",
                  f"项目允许使用上限的 {allowed:.0%}，当前为 {frac:.0%}。热点在第 {mc.get('hotspot_panel')} 号管屏，"
                  f"方位 {mc.get('hotspot_azimuth_deg', 0):.0f}°、高度 {mc.get('hotspot_z_m', 0):.2f} m（图中 × 标记）。"
-                 "年度评价按同样的规则把这类方案计为不可行。")
+                 "请在允许热流范围内重新求解。")
         _job_button("recalc", "重新计算瞄准（贪心 APS，满足安全裕度）", wf.task_aim, inputs["time"], method="greedy",
                     completed_case=case, dni=inputs.get("dni"), dni_map=inputs.get("dni_map"),
                     forecast_dni_map=inputs.get("forecast_dni_map"), dni_source=inputs.get("dni_source", "site"),
                     progress=True)
         _job_error("recalc")
     with st.expander("CV 是什么意思"):
-        st.write("CV（变异系数）= 表面热流的标准差 ÷ 平均值，数值越小，受热越均匀。功率用 MW 表示当时的功率；"
-                 "全年吸热量用 MWh；扣除不均匀性后的得分记为“MWh 等效”。")
+        st.write("CV（变异系数）= 表面热流的标准差 ÷ 平均值，数值越小，受热越均匀。吸收热功率以 MW 表示。")
 
 
 LOSS_ZH = {"cosine": "余弦", "reflectivity": "反射/清洁", "shading": "阴影", "blocking": "遮挡",
@@ -2698,7 +2064,7 @@ def _pareto_flux(res: dict, rows: list[dict], sel) -> None:
                 "峰值 / 允许": f"{100 * r['peak_to_limit']:.0f}%", "平均吸收热流 (kW/m²)": round(r["mean_absorbed_kw_m2"], 0),
                 "吸收功率 (MW)": round(r["absorbed_mw"], 3)} for r in panels]), hide_index=True, width="stretch")
 
-# --------------------------------------------------------------------------- problem 2: layout
+# --------------------------------------------------------------------------- APS solve depth
 
 @st.cache_data(show_spinner=False, max_entries=64)
 def _recommendation(case_yaml: str, base_dir: str, task: str, budget_min: float, n_layouts: int) -> dict:
@@ -2785,37 +2151,6 @@ def _depth_selector(case, task: str, n_layouts: int = 2) -> str:
     return choice
 
 
-def _site_inputs(case) -> None:
-    """Site range: rectangle or polygon, exclusion radius."""
-    data = st.session_state["case_dict"]
-    ver = st.session_state["ver"]
-    fspec = data.setdefault("field", {})
-    b = case.field.boundary
-    is_rect = b is not None and len(b) == 4 and len({p[0] for p in b}) == 2 and len({p[1] for p in b}) == 2
-    shape = st.radio("场地形状", ["rect", "polygon"], index=0 if (is_rect or b is None) else 1, horizontal=True,
-                     format_func={"rect": "矩形", "polygon": "多边形（顶点列表）"}.get, key=f"site_shape:{ver}")
-    if shape == "rect":
-        if b is not None:
-            xs, ys = [p[0] for p in b], [p[1] for p in b]
-            x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
-        else:
-            r = 6.0 * case.receiver.center[2]
-            x0, x1, y0, y1 = -r, r, -r, r
-        c1, c2 = st.columns(2)
-        x0 = c1.number_input("西边界 x_min (m)", value=float(x0), step=10.0, key=f"{ver}:rect.x0")
-        x1 = c2.number_input("东边界 x_max (m)", value=float(x1), step=10.0, key=f"{ver}:rect.x1")
-        y0 = c1.number_input("南边界 y_min (m)", value=float(y0), step=10.0, key=f"{ver}:rect.y0")
-        y1 = c2.number_input("北边界 y_max (m)", value=float(y1), step=10.0, key=f"{ver}:rect.y1")
-        if x1 > x0 and y1 > y0:
-            fspec["boundary"] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
-        else:
-            st.error("边界无效：需要 x_max > x_min 且 y_max > y_min。")
-            INPUT_ERRORS.append("场地边界无效（需要 x_max > x_min、y_max > y_min）")
-    else:
-        _fields("field", ["boundary"], n_cols=1)
-    _fields("field", ["exclusion_radius"], n_cols=1)
-
-
 def _receiver_center_inputs(case) -> None:
     data = st.session_state["case_dict"]
     ver = st.session_state["ver"]
@@ -2824,1006 +2159,6 @@ def _receiver_center_inputs(case) -> None:
     new = [cols[i].number_input(lbl, value=float(c[i]), step=1.0, key=f"{ver}:rc.{i}")
            for i, lbl in enumerate(["中心 x (m)", "中心 y (m)", "中心 z (m)"])]
     data.setdefault("receiver", {})["center"] = new
-
-
-def _layout_search_preview(case) -> None:
-    with _card("layout_preview"):
-        _section(None, "场地预览", "虚线为场地边界，红色点线为塔周禁排区。点击「开始布局优化」后，"
-                 "这里会显示单镜年潜力图、优化后的镜位和最优性上界。")
-        try:
-            fld = build_field(case)
-            _chart(field_map(case, fld.xyz, fld.ids, title=f"当前镜场：{fld.n} 面（布局优化将按目标镜数 "
-                             f"{case.layout_opt.n_heliostats} 面重新布置）"), "site_map")
-            if fld.dropped:
-                st.warning(f"{len(fld.dropped)} 面镜子因场地检查被过滤。")
-        except Exception as exc:  # noqa: BLE001
-            st.error(f"无法生成镜场：{exc}")
-
-
-def _layout_search_inputs(case) -> str | None:
-    if st.session_state.get("own_data") == "layout":
-        _templates(["layouts", "scenarios", "maps"], "layout_search")
-    with _card("layout_inputs"):
-        _section(1, "场地、设备与位置", "这些就是问题二的全部给定条件。")
-        _fields("site", ["latitude", "longitude", "elevation_m", "timezone"])
-        _fields("layout_opt", ["n_heliostats"], n_cols=1)
-        _fields("heliostat", ["width", "height", "pivot_height"], n_cols=3)
-        st.caption("吸热器（圆柱）中心三维坐标，原点为塔底")
-        _receiver_center_inputs(case)
-        _fields("receiver", ["diameter", "height"])
-        _fields("receiver", ["tower_diameter", "tower_height"])
-        _site_inputs(case)
-        _weather_panel(case, "layout")
-    with _card("layout_goal"):
-        _section(2, "用工程语言设定目标", "一个偏好同时控制运行（怎样瞄准）和评价（怎样排名）。")
-        _preference_controls(case, "opt")
-        _fields("layout_opt", ["uniformity_metric"], n_cols=1)
-        st.caption("上面的初筛指标只用于中心瞄准的快速初筛（周向 = 布局决定、瞄准策略无法消除的部分）；"
-                   "正式排名的不均匀量与问题一相同，是考核区二维吸收热流的 A_H·σ_H。")
-    scen_blockers = []
-    with _card("layout_scen"):
-        _section(3, "看看日照落在哪些镜子上",
-                 "工况 = 太阳方向 + 代表小时数 + 场地 DNI 地图。" + DNI_DEFINITION + "。镜子在哪里就读哪里的 DNI。")
-        scen_blockers = _scenario_source_inputs(case, "opt")
-        c0, _ = _case()
-        if c0 is not None and not scen_blockers:
-            try:
-                from cspaps.layout_value import baseline_layout
-
-                b0 = baseline_layout(c0, c0.layout_opt.n_heliostats or build_field(c0).n)
-                _scenario_browser(c0, {"初始镜场": (b0[0], b0[1])} if b0 else {}, "opt")
-            except Exception as exc:  # noqa: BLE001
-                st.caption(f"工况预览不可用：{exc}")
-        with st.expander("工况与地图的高级设置"):
-            _fields("scenarios", ["map_include_uniform", "map_assignment", "map_sequence", "map_cell_m",
-                                  "dni_bands", "shared_directions"], n_cols=2)
-            _fields("annual", ["representative_dni"], n_cols=1)
-            _fields("layout_opt", ["formal_swap_rounds", "swap_pricing", "formal_position_trials", "ranking_refine_states",
-                                   "dense_check_scenarios", "inner_joint_trials", "inner_certify_rounds",
-                                   "inner_certify_iters", "cross_check_maps"], n_cols=2)
-    with _card("layout_search"):
-        _section(4, "搜索设置", "初筛按中心瞄准的全年理论热量减周向不均匀惩罚评价参数化布局；入围布局与初始布局"
-                 "再在同一组工况上逐个求解 APS，按 V(L) 正式排名。")
-        _depth_selector(case, "search", n_layouts=int(case.layout_opt.refine_top) + 1)
-        _fields("layout_opt", ["generator", "search_aiming", "refine_top", "upper_bound"])
-        with st.expander("搜索范围、采样精度与计算资源"):
-            common = {"n_heliostats", "generator", "search_aiming", "refine_top", "upper_bound", "uniformity_weight",
-                      "uniformity_metric", "ranking", "baseline", "aps_weight", "formal_swap_rounds", "swap_pricing",
-                      "dense_check_scenarios", "formal_position_trials", "ranking_refine_states", "inner_joint_trials",
-                      "inner_certify_rounds", "inner_certify_iters", "cross_check_maps"}
-            _fields("layout_opt", [f.name for f in dataclasses.fields(_SECTIONS["layout_opt"]) if f.name not in common])
-        with st.expander("APS 复核使用的瞄准设置"):
-            _fields("aps", ["method", "n_height_levels", "azimuth_offsets_deg"])
-            st.caption("均匀性权重由第 2 步的偏好滑块决定（运行与评价同一个 λ）；安全裕度也在第 2 步设置。")
-    case, err = _case()
-    if err:
-        st.error(err)
-        return None
-    with _card("layout_run"):
-        _section(5, "确认要算什么", "开始前核对规模与口径；计算中可以取消，已完成的工况会保留，未完成的布局标为排名待定。")
-        try:
-            tbl = _scenario_table(case.to_yaml(), st.session_state["base_dir"])
-            n_s, hrs = len(tbl), float(tbl["actual_hours"].sum())
-        except Exception:  # noqa: BLE001
-            n_s, hrs = 0, 0.0
-        lo = case.layout_opt
-        _run_summary([("镜数", f"{lo.n_heliostats} 面"), ("正式排名工况", f"{n_s} 个"),
-                      ("合计代表小时（实际）", f"{hrs:,.0f} h"),
-                      ("数据来源", _scenario_source_text(case)),
-                      ("考核区域", "整个吸热面" if not case.uniformity.panels and not case.uniformity.z_range else "部分区域"),
-                      ("安全裕度", f"{case.aps.safety_margin:.0%}"),
-                      ("参加排名", f"搜索前 {lo.refine_top} 名" + (" + 初始镜场" if lo.baseline == "initial" else "")),
-                      ("偏好 λ", f"{lo.uniformity_weight:.2f}"),
-                      ("计算深度", _depth_label(st.session_state.get("depth_search", "custom")))])
-        digest = _job_button("opt", "▶  开始布局优化", wf.task_optimize_layout, progress=True,
-                             cancellable=True, blockers=scen_blockers)
-        _job_error("opt")
-    return digest
-
-
-def _layout_search_results(completed, res: dict, digest: str | None) -> None:
-    _capture_chart_run(res)
-    if res.get("input_digest") != digest:
-        _callout("warn", "参数已修改，需要重新计算",
-                 f"下面的图表、指标和导出文件对应上一次的参数：镜数 {completed.layout_opt.n_heliostats}，"
-                 f"λ = {completed.layout_opt.uniformity_weight:g}，{_scenario_source_text(completed)}。")
-    f = res["result"].formal
-    if f and f.get("values"):
-        s_ = res["summary"]
-        _section(None, "正式排名 · 逐工况 APS 年度价值",
-                 f"{s_['n_heliostats']} 面镜 · {len(f['scenario_set'])} 个工况 · λ_APS = {f['settings'].lam_aps:g} · "
-                 f"λ_L = {completed.layout_opt.uniformity_weight:g} · 用时 {s_['runtime_s']:.0f} s · "
-                 f"场地校验 {'通过' if s_['status'] == 'ok' else s_['status']}")
-        if f.get("validation_set") and not f["validation_set"]["new_states"]:
-            st.info("复核表与设计表使用相同工况。请导入另一张复核工况表以检查排序稳定性。")
-        _render_values(completed, f["values"], f["ranking"], f["scenario_set"], "opt", bound=res["result"].bound,
-                       dense=f.get("dense"), run_dir=res["run_dir"], swaps=f.get("swaps"),
-                       cross=f.get("cross_maps"))
-        with st.expander("初筛（中心瞄准）、搜索过程、场地潜力与周向受热"):
-            _layout_results(completed, res)
-    else:
-        _layout_results(completed, res)
-
-
-def page_layout(case) -> None:
-    _hero("问题二 · 电站设计", "镜场布局优化",
-          "给定场地范围、镜数与镜面尺寸、吸热器三维坐标、经纬度和全年空间 DNI 工况，寻找年度价值 "
-          "V(L) = Σ h_s (P_s − λ_L·U_s) 最高的定日镜布置：每个参与排名的布局在每个工况下都用自己的 APS 方案计分。"
-          "同时给出任意布局都不可能超过的上界，回答“最优布置是否存在、当前方案离全局最优多远”。",
-          ([case.name] if case else ["算例无效"]) + _demo_chip())
-    if case is None:
-        st.warning("请先在「参数设置」中修正当前算例。")
-        return
-    mode = st.radio("我要做什么", ["compare", "search"], horizontal=True, key="layout_mode",
-                    format_func={"compare": "比较两套已有布局（A / B）", "search": "自动搜索更好的布局"}.get)
-    if mode == "compare":
-        _compare_workspace(case)
-        return
-    from cspaps.layout_opt import imported_layout_defaults, resolve_layout_opt_case
-
-    found = imported_layout_defaults(case)
-    if found is not None:  # written into the case once, so the form shows the values the search will use
-        parts = []
-        if found["n_heliostats"] is not None:
-            parts.append(f"镜数 {found['n_heliostats']:,} 面（与导入镜场相同）")
-        if found["spacing_factor"] is not None:
-            parts.append(f"最小镜距 {found['spacing_m']:.2f} m（= {found['spacing_factor']:.3f} × 镜面对角线；导入镜场最近的两面镜相距 "
-                         f"{found['min_spacing_m']:.2f} m）")
-        note = "；".join(parts) + "。"
-        if found.get("below_diagonal"):
-            note += (f"这个间距小于镜面对角线 {found['diagonal_m']:.2f} m：相邻镜子在某些姿态下可能相碰，"
-                     "沿用的是现场已有的排布密度，需要现场的防碰撞措施。")
-        if found.get("floored"):
-            note += "导入镜场里有两面镜的中心距小于镜面边长（坐标可能有误），最小镜距按镜面边长取。"
-        st.session_state["layout_defaults_note"] = note + "可在“全部参数 → 布局优化”里改。"
-        case = resolve_layout_opt_case(case)
-        st.session_state["case_dict"] = case.to_dict()
-        st.session_state["ver"] += 1
-    if st.session_state.get("layout_defaults_note"):
-        _callout("info", "布局搜索沿用了导入镜场的镜数和间距", st.session_state["layout_defaults_note"])
-    res = st.session_state.get("res_opt")
-    if res is None:
-        _layout_search_preview(case)
-        _layout_search_inputs(case)
-        res = st.session_state.get("res_opt")
-    else:
-        completed = load_case(Path(res["run_dir"]) / "inputs_case.yaml")
-        result_tab, settings_tab = st.tabs(["计算结果", "调整参数"])
-        with settings_tab:
-            _layout_search_preview(case)
-            digest = _layout_search_inputs(case)
-        with result_tab:
-            _layout_search_results(completed, res, digest)
-    if res is not None:
-        completed = load_case(Path(res["run_dir"]) / "inputs_case.yaml")
-        _planning_compare(completed)
-
-
-def _layout_results(case, res: dict) -> None:
-    _capture_chart_run(res)
-    s = res["summary"]
-    r = res["result"]
-    ub = s.get("upper_bound") or {}
-    val = s["validation"]
-    site_status = {"ok": "通过", "capacity_shortfall": "镜数不足", "constraint_violation": "未通过"}.get(s["status"], s["status"])
-    gap = ub.get("gap_objective_conservative")
-    uni = s.get("uniformity") or {}
-    method = ub.get("objective_method")
-    sampling = "逐时" if method == "hourly" else "代表工况"
-    basis = f"{sampling} · {ub.get('objective_states', s['review_sampling']['n_states'])} 个工况"
-    first = r.ranking.iloc[0]
-    objective = first.get("objective_review_mwh", first.get("energy_search_objective_mwh"))
-    energy = first.get("energy_hourly_center_mwh", first.get("energy_review_center_mwh", s.get("annual_energy_mwh_center_aiming")))
-    _section(None, "优化结果", f"{s['n_heliostats']} 面镜 · {s['n_evaluations']} 次参数评价 · 用时 {s['runtime_s']:.0f} s")
-    _kpis([
-        ("中心瞄准年吸热量", _format_number(energy, 0), "MWhₜₕ",
-         "逐时气象复算" if "energy_hourly_center_mwh" in first else "代表工况估算"),
-        ("加权布局目标 J", _format_number(objective, 0), "MWhₜₕ", basis + (" · 二维" if case.layout_opt.uniformity_metric == "surface" else " · 周向")),
-        ("J 的保守差距", f"≤ {_pct(gap, 1)}" if gap is not None else "—", "",
-         f"同工况上界 {_format_number(ub.get('objective_upper_bound_mwh'), 0)} MWhₜₕ"),
-        ("受限 APS 年吸热量", _format_number(s.get("annual_energy_mwh_with_aps"), 0),
-         "MWhₜₕ", f"独立运行复核 · {s['review_sampling']['n_states']} 个工况"),
-        ("最小镜距", f"{val.get('min_distance_m')}", "m", f"要求 ≥ {val.get('required_min_spacing_m')} m · 场地校验{site_status}",
-         "good" if s["status"] == "ok" else "bad"),
-    ] + ([
-        ("管屏间吸热 CV", _format_number(uni.get("cv_circ_weighted"), 3), "", f"布局权重 λ_L = {uni.get('weight', 0):g} · 逐工况能量加权",
-         "good" if (uni.get("cv_circ_weighted") or 9) < 0.25 else "warn"),
-        ("镜场质心偏移", f"{uni.get('centroid_offset_m', 0):.0f}", "m",
-         f"北侧镜子 {100 * uni.get('north_fraction', 0):.0f}% · 脱离主镜场 {uni.get('n_detached', 0)} 面 · "
-         "0 m 表示集热器位于镜场中心",
-         "good" if (uni.get("centroid_offset_rel") or 9) < 0.25 else "warn"),
-    ] if uni else []))
-    if uni and uni.get("n_detached"):
-        _callout("warn", f"{uni['n_detached']} 面定日镜脱离主镜场",
-                 "这些镜子与主镜场之间的距离超过中位镜距的 3 倍：" +
-                 "；".join(f"({x:.0f}, {y:.0f}) m" for x, y in uni.get("detached_xy_m", [])[:6]))
-    if uni and uni.get("weight", 0) <= 0 and uni.get("north_fraction", 0) > 0.75:
-        _callout("warn", "镜场集中在塔的一侧", f"{100 * uni['north_fraction']:.0f}% 的定日镜在塔北侧，吸热器南侧几乎不受热，"
-                 f"管屏间吸热 CV {uni['cv_circ_weighted']:.2f}。这部分不均匀无法靠瞄准策略消除——在 ② 中提高布局均匀度权重 λ_L，"
-                 "让镜场环绕吸热器。")
-    exist = s.get("existence") or {}
-    if ub.get("status") == "bound_violation":
-        _callout("bad", "上界校验失败：本方案的能量超过了计算出的上界",
-                 "这说明模型之间存在不一致，本次的差距不能作为证明。请保存运行记录并反馈。")
-    elif exist.get("optimum_exists") is True and ub.get("upper_bound_mwh"):
-        _callout("info", "场地与镜距校验通过",
-                 f"当前布置已满足 {s['n_heliostats']} 面镜的几何约束。候选按同一能量与均匀性目标复排。"
-                 f"布局权重 λ_L = {uni.get('weight', 0):g}，{basis}。")
-    elif exist.get("optimum_exists") is False:
-        _callout("bad", "已证明不存在满足条件的布置", exist.get("statement", ""))
-    elif exist:
-        _callout("warn", "尚未找到满足全部条件的布置", exist.get("statement", ""))
-    if s.get("operational_status") == "no_feasible_annual_states":
-        st.warning("排名第一的布局在年度复核中没有通过全部约束的工况。")
-    if s.get("capacity"):
-        st.warning(f"按最密生成参数估计可放置 {s['capacity']['max_placeable_with_densest_parameters']} 面镜，低于目标镜数。")
-    best = r.best.aps_result or r.best.result
-    eff = best.heliostat_efficiency if best is not None and len(best.heliostat_efficiency) == r.best.n else None
-    tabs = st.tabs(["单镜潜力图与布局", "吸热器周向受热", "能量–均匀度权衡", "三维视图", "搜索收敛", "上界说明"])
-    with tabs[0]:
-        if r.potential is not None:
-            _chart(potential_map_chart(case, r.potential, r.best.xyz, eff, "年均光学效率",
-                                       title="底图：单镜全年吸收潜力（无邻镜干扰）· 点：优化镜位"), "pot_map")
-        else:
-            _chart(field_map(case, r.best.xyz, np.arange(1, r.best.n + 1), values=eff, label="年均光学效率",
-                             title="优化镜位"), "opt_map")
-    with tabs[1]:
-        if uni.get("sector_share"):
-            a, b = st.columns([1.1, 1])
-            with a:
-                tr = st.session_state.get("res_ltrade")
-                compare = None
-                if tr and tr["summary"]["curve"] and tr["summary"]["curve"][0]["lambda"] == 0:
-                    compare = ("仅能量最大（λ_L = 0）", tr["summary"]["curve"][0].get("sector_share"))
-                _chart(receiver_rose(uni["sector_share"], uni["sector_center_deg"],
-                                     compare if compare and compare[1] else None), "opt_rose")
-            with b:
-                st.markdown("**吸热器各朝向分得的全年吸收热量**（30° 扇区，按方位：北 0°、东 90°）")
-                st.markdown(f"- 管屏间吸热 CV（逐工况、能量加权）：**{uni['cv_circ_weighted']:.3f}**；全年累计：{_format_number(uni.get('cv_circ_annual'))}\n"
-                            f"- 镜场能量质心距塔 **{uni['centroid_offset_m']:.0f} m**（相对平均镜距 {100 * uni['centroid_offset_rel']:.0f}%）\n"
-                            f"- 北侧镜子占 {100 * uni['north_fraction']:.0f}%")
-                st.caption("圆柱外置式吸热器的每一侧只被朝向它的定日镜照射。瞄准策略可以沿高度、在小角度内调整热流，"
-                           "但不能把北侧的热流搬到南侧，所以周向均匀性必须在布局阶段解决。")
-    with tabs[2]:
-        _section(None, "布局的能量–均匀度权衡",
-                 "固定本次最优生成参数，只改变 λ_L 重新选择镜位（每点数秒）。用于决定愿意用多少年发电量换取周向均匀受热。")
-        c1, c2 = st.columns([2, 1])
-        lam_txt = c1.text_input("λ_L 序列", "0, 0.05, 0.1, 0.2, 0.3, 0.5, 1.0", key="ltrade_lams")
-        try:
-            lams = [float(v) for v in lam_txt.replace("，", ",").split(",") if v.strip()]
-        except ValueError:
-            lams = None
-            st.error("λ_L 序列格式错误")
-        # This tab explores the generator before formal APS refinement.
-        best_params = r.best.params if r.best.params and "source" not in r.best.params else None
-        with c2:
-            if lams:
-                _job_button("ltrade", "计算布局权衡曲线", wf.task_layout_tradeoff, lambdas=lams, params=best_params,
-                            completed_case=case, progress=True)
-        _job_error("ltrade")
-        tr = st.session_state.get("res_ltrade")
-        if tr:
-            rows = tr["summary"]["curve"]
-            a, b = st.columns([1.5, 1])
-            with a:
-                _chart(layout_tradeoff_chart(rows, uni.get("weight")), "ltrade_chart")
-            with b:
-                df = pd.DataFrame(rows)
-                st.dataframe(pd.DataFrame({"λ_L": df["lambda"], "加权目标 J (MWh)": df["objective_mwh"].round(0),
-                                           "年吸收 (MWh)": df["energy_mwh"].round(0),
-                                           "管屏间 CV": df["cv_circ_weighted"].round(3),
-                                           "北侧占比": (100 * df["north_fraction"]).round(0).astype(int).astype(str) + "%",
-                                           "质心偏移 (m)": df["centroid_offset_m"].round(0),
-                                           "脱离主镜场": df["n_detached"] if "n_detached" in df else 0}), hide_index=True)
-                if len(rows) > 1:
-                    e0 = rows[0]["energy_mwh"]
-                    best = min(rows, key=lambda q: q["cv_circ_weighted"])
-                    st.caption(f"λ_L {rows[0]['lambda']:g} → {best['lambda']:g}：管屏间 CV {rows[0]['cv_circ_weighted']:.2f} → "
-                               f"{best['cv_circ_weighted']:.2f}，全年能量 {100 * (best['energy_mwh'] / e0 - 1):+.1f}%。")
-    with tabs[3]:
-        _chart(plant_scene(case, r.best.xyz, values=eff, label="年均光学效率"), "opt_scene")
-    with tabs[4]:
-        _chart(history_chart(r.history), "opt_hist")
-        st.caption("灰点为每次评价的布局参数，绿线为迄今最优。搜索目标 J = 全年理论吸收热量 − λ_L × 周向不均匀惩罚；"
-                   "入围方案随后复核。")
-    with tabs[5]:
-        if ub:
-            st.latex(r"E(X)\;\le\;\sum_i e_0(x_i)\;=\;\int_0^\infty \#\{i:e_0(x_i)\ge t\}\,dt\;\le\;"
-                     r"\int_0^\infty \min\!\big(N,\ \mathrm{cap}(L_t)\big)\,dt")
-            st.latex(r"\mathrm{cap}(S)\le \frac{\mathrm{area}\big(S\oplus B(d/\sqrt3)\big)}{\sqrt3\,d^2/2}")
-            st.markdown("- $e_0(x)$：位置 $x$ 处单面定日镜在无邻镜阴影遮挡时的全年吸收热量（余弦、反射、衰减、截断）；"
-                        "邻镜和通量约束只会减少能量。\n"
-                        "- $L_t=\\{x: e_0(x)\\ge t\\}$；镜距 $\\ge d$ 的点，其 Voronoi 胞与半径 $d/\\sqrt3$ 圆盘之交互不重叠、"
-                        "面积 $\\ge \\sqrt3 d^2/2$（Fejes Tóth），由此给出区域可容纳镜数上界。\n"
-                        f"- 场地最多可容纳约 {ub.get('packing_capacity_bound')} 面镜（上界）；"
-                        f"栅格 {ub.get('raster_cell_m', 0):.1f} m；采样 {ub.get('sampling', {}).get('n_states')} 个代表工况。")
-            items = [("本方案理论年吸收", f"{ub.get('found_energy_mwh', 0):,.1f} MWh"),
-                     ("本方案各镜单独潜力之和", f"{ub.get('layout_lone_sum_mwh', 0):,.1f} MWh"),
-                     ("任意布局、任意瞄准策略的年能量上界", f"{ub.get('upper_bound_mwh', 0):,.1f} MWh"),
-                     ("理论能量差距", _pct(ub.get("gap"))),
-                     ("受限 APS 可行年吸收", f"{ub.get('found_aps_feasible_mwh', 0):,.1f} MWh" if ub.get("found_aps_feasible_mwh") else "—"),
-                     ("APS 口径差距", _pct(ub.get("gap_aps_feasible")))]
-            if ub.get("objective_review_mwh") is not None:
-                items += [("当前瞄准策略的加权目标 J", f"{ub['objective_review_mwh']:,.1f} MWh"),
-                          ("同工况下 J 的上界 (MWh)", _format_number(ub.get("objective_upper_bound_mwh"), 1)),
-                          ("J 的保守差距", _pct(ub.get("gap_objective_conservative")))]
-            st.dataframe(pd.DataFrame({"项目": [k for k, _ in items], "值": [v for _, v in items]}), hide_index=True)
-            if ub.get("objective_review_mwh") is not None:
-                st.caption("加权目标 J 没有比能量上界更紧的通用上界：任何布局的管屏间惩罚都 ≥ 0，所以只能用 J ≤ E ≤ 上界 作保守比较，"
-                           "其中包含了为均匀受热主动放弃的能量。")
-        else:
-            st.info("本次运行未计算上界（布局优化设置中关闭了「可证上界」）。")
-
-def _planning_compare(case) -> None:
-    res = st.session_state.get("res_opt")
-    if res is None:
-        st.info("先在 ③ 运行布置优化")
-        return
-    if case is None:
-        st.error("当前算例参数无效，无法比较布局。")
-        return
-    r = res["result"]
-    st.divider()
-    _section(None, "候选方案对比与应用", "点击表格中的一行查看该候选布局；通过场地校验且有可行工况的布局可以载入继续仿真或导出。")
-    rank = r.ranking.copy()
-    show_cols = [c for c in ["final_rank", "search_rank", "rank_change", "n_heliostats",
-                             "energy_search_center_absorbed_mwh", "energy_search_objective_mwh",
-                             "energy_review_center_mwh", "energy_hourly_center_mwh", "search_sampling_error_pct",
-                             "energy_constrained_aps_mwh", "energy_raw_aps_absorbed_mwh", "aps_max_cv_2d",
-                             "aps_max_peak_kw_m2", "aps_hours_uniformity_failed", "aps_states_not_ok",
-                             "circ_cv_review", "north_fraction", "objective_review_mwh"] if c in rank]
-    review = res["summary"]["review_sampling"]
-    st.markdown(f"**候选方案** · {CHOICE_LABELS['layout_opt.search_aiming'].get(r.best.search_aiming, r.best.search_aiming)}"
-                f" · {review['n_states']} 个复核工况")
-    display_names = {
-        "final_rank": "复核排名", "search_rank": "搜索排名", "rank_change": "排名变化", "n_heliostats": "镜数",
-        "energy_search_center_absorbed_mwh": "搜索热量 (MWhₜₕ)",
-        "energy_search_objective_mwh": "APS 搜索目标 (MWhₜₕ)",
-        "energy_review_center_mwh": "中心瞄准复核 (MWhₜₕ)",
-        "energy_hourly_center_mwh": "逐时中心基准 (MWhₜₕ)",
-        "search_sampling_error_pct": "搜索采样误差 (%)", "energy_constrained_aps_mwh": "可行 APS 热量 (MWhₜₕ)",
-        "energy_raw_aps_absorbed_mwh": "原始 APS 热量 (MWhₜₕ)", "aps_max_cv_2d": "最大二维 CV",
-        "aps_max_peak_kw_m2": "最高复核通量 (kW/m²)",
-        "aps_hours_uniformity_failed": "均匀度失败工况权重 (h)", "aps_states_not_ok": "未通过工况数",
-        "circ_cv_review": "管屏间 CV", "north_fraction": "北侧占比", "objective_review_mwh": "复核目标 J (MWhₜₕ)",
-    }
-    view = rank[show_cols].rename(columns=display_names)
-    ev = st.dataframe(view, on_select="rerun", selection_mode="single-row", key="cand_table", hide_index=True)
-    rows = getattr(getattr(ev, "selection", None), "rows", None) or [0]
-    selected_row = rank.iloc[rows[0]]
-    search_rank = int(selected_row["search_rank"])
-    final_rank = int(selected_row["final_rank"])
-    pick = search_rank - 1
-    cand = r.candidates[pick]
-    is_best = cand is r.best
-    xyz = r.best.xyz if is_best else cand.xyz
-    fld = Field(xyz)
-    spacing_factor = case.layout_opt.min_spacing_factor or case.layout_opt.fixed.get("spacing_factor", 1.1)
-    selected_validation = validate_layout(case, xyz, case.layout_opt.n_heliostats, case.heliostat.diagonal * spacing_factor)
-    aps_table = cand.aps_result.timeseries if cand.aps_result is not None else None
-    feasible_states = int(aps_table["operational_feasible"].sum()) if aps_table is not None else 0
-    aps_states = len(aps_table) if aps_table is not None else 0
-    eff = (cand.aps_result or cand.result).heliostat_efficiency if (cand.aps_result or cand.result) is not None else None
-    if eff is not None and len(eff) != fld.n:
-        eff = None
-    c1, c2 = st.columns([3, 2])
-    with c1:
-        _chart(field_map(case, fld.xyz, fld.ids, values=eff, label="年均光学效率",
-                                  candidates=cand.candidates_xyz,
-                                  title=f"复核排名 {final_rank} / 搜索排名 {search_rank}：{fld.n} 面" +
-                                        ("（含换位优化）" if is_best else "")), f"cand_map_{pick}")
-    with c2:
-        st.markdown(f"**选中布局**　复核排名 {final_rank} · 搜索排名 {search_rank}")
-        site_status = {"ok": "场地约束通过", "capacity_shortfall": "镜数不足", "constraint_violation": "场地约束未通过"}
-        st.write(f"{site_status[selected_validation['status']]} · {fld.n} 面镜 · 最小镜距 "
-                 f"{selected_validation['min_distance_m']} m")
-        formal_vals = (r.formal or {}).get("values") or {}
-        fname = f"search_{search_rank}"
-        if fname in formal_vals:
-            ft = formal_vals[fname].totals()
-            n_ok = ft["status_counts"].get("feasible", 0)
-            n_all = sum(ft["status_counts"].values())
-            st.success(f"已进入正式排名（{wf.layout_label(fname)}）：{value_labels(ft.get('basis'))['value']} V = "
-                       f"{ft['value_mwh']:,.0f} MWhₜₕ，"
-                       f"{n_ok}/{n_all} 个工况可行运行。详见上方“正式排名”。")
-        elif formal_vals:
-            st.info("该布局只参加了中心瞄准初筛，没有进入正式排名。")
-        elif aps_table is None:
-            st.warning("该布局仅完成搜索阶段评估，尚未进行 APS 年度复核。")
-        elif feasible_states < aps_states:
-            st.warning(f"APS 代表工况 {feasible_states}/{aps_states} 个满足全部通量和均匀度约束。")
-            if feasible_states == 0:
-                st.error("本次年度复核没有找到可行运行工况，不能将该候选标记为可用布局。")
-        else:
-            st.success(f"APS 代表工况 {feasible_states}/{aps_states} 个满足全部约束。")
-        st.caption("镜场坐标采用 x 东、y 北、z 上（m），原点为塔底。载入只切换仿真镜场，不向设备下发指令。")
-        selectable = selected_validation["status"] == "ok" and (aps_table is None or feasible_states > 0 or bool(formal_vals))
-        if st.button("载入此布局继续仿真", key="apply_layout", disabled=not selectable):
-            path = Path(res["run_dir"]) / f"applied_layout_{pick + 1}.csv"
-            save_layout_csv(fld, path)
-            updated = case.to_dict()
-            updated["field"]["layout_file"] = str(path.resolve())
-            st.session_state["case_dict"] = updated
-            st.session_state["base_dir"] = str(case.base_dir)
-            st.session_state["ver"] += 1
-            case2, err = _case()
-            again = build_field(case2) if case2 else None
-            same = again is not None and again.n == fld.n and np.allclose(again.xyz, fld.xyz, atol=1e-6) \
-                and np.array_equal(again.ids, fld.ids)
-            st.session_state["apply_check"] = {"文件": str(path), "导出镜数": fld.n,
-                                               "重新载入镜数": again.n if again else None,
-                                               "编号与坐标逐项一致": bool(same),
-                                               "被过滤": again.dropped if again else None}
-            st.rerun()
-        if st.session_state.get("apply_check"):
-            check = st.session_state["apply_check"]
-            if check["编号与坐标逐项一致"]:
-                st.success(f"已载入并复核：{check['重新载入镜数']} 面镜，编号与坐标一致。")
-            else:
-                st.error(f"布局载入复核失败，导出 {check['导出镜数']} 面，重新载入 {check['重新载入镜数']} 面。")
-        new_case = case.copy() if case else None
-        if new_case is not None:
-            new_case.field.layout_file = f"layout_option_{pick + 1}.csv"
-            new_case.field.generator = None
-            buf = Path(res["run_dir"]) / f"layout_option_{pick + 1}.csv"
-            save_layout_csv(fld, buf)
-            st.download_button("导出布局 CSV", buf.read_bytes(), file_name=buf.name, key=f"dl_lay_{pick}")
-            st.download_button("导出参数 YAML", new_case.to_yaml().encode("utf-8"),
-                               file_name=f"case_option_{pick + 1}.yaml", key=f"dl_case_{pick}")
-    st.divider()
-    st.markdown("**均匀受热与功率比较**（固定镜位和 DNI 工况，扫描二维 CV 上限）")
-    u1, u2, u3 = st.columns(3)
-    alternatives = [int(i) for i in rank["final_rank"] if i != final_rank]
-    other = u1.selectbox("比较候选布局", alternatives or [final_rank], key="cmp_other", disabled=not alternatives,
-                         format_func=lambda index: (f"复核排名 {int(rank.iloc[index - 1]['final_rank'])} · "
-                                                    f"搜索排名 {int(rank.iloc[index - 1]['search_rank'])}"),
-                         help="从本次入围的候选镜场中选一个进行均匀度比较。")
-    compare_time = f"{_default_time(case):%Y-%m-%d %H:%M}" if case is not None else "2025-06-21 13:40"
-    t_u = u2.text_input("比较工况时刻", compare_time, key="cmp_t")
-    eps_txt = u3.text_input("二维 CV 目标序列", "0.75, 0.7, 0.65, 0.6, 0.55", key="cmp_eps",
-                            help="逗号分隔的考核区二维 CV 上限。每个目标都会求一个吸收功率方案。")
-    if st.button("计算两方案的功率–均匀度曲线", key="cmp_btn", disabled=not alternatives) and case is not None:
-        eps = [float(x) for x in eps_txt.replace("，", ",").split(",") if x.strip()]
-        curves = {}
-        other_search_rank = int(rank.iloc[other - 1]["search_rank"])
-        for name, lay in ((f"复核排名 {final_rank}", xyz),
-                          (f"复核排名 {int(rank.iloc[other - 1]['final_rank'])}",
-                           r.candidates[other_search_rank - 1].xyz)):
-            c = case.copy()
-            p = UPLOADS / f"cmp_{name}.csv"
-            UPLOADS.mkdir(parents=True, exist_ok=True)
-            save_layout_csv(Field(lay), p)
-            c.field.layout_file, c.field.generator = str(p), None
-            with st.spinner(f"{name} …"):
-                curves[name] = wf.task_uniformity(c, RESULTS, t_u, eps_values=eps)["summary"]["curve"]
-        st.session_state["cmp_curves"] = curves
-    if st.session_state.get("cmp_curves"):
-        _chart(uniformity_curves(st.session_state["cmp_curves"]), "cmp_plot")
-    with st.expander("搜索历史与全部输出"):
-        _show_files(res)
-
-
-
-# --------------------------------------------------------------------------- problem 2: annual value V(L)
-
-VALUE_STATUS_ZH = {"feasible": "可行运行", "feasible_shutdown": "可行停机", "no_sun": "无日照",
-                   "no_feasible_found": "未找到可行方案", "proven_infeasible": "已证不可行", "not_solved": "未求解"}
-VALUE_STATUS_RULE = {"feasible": "计入 h·(P − λ_L·U)", "feasible_shutdown": "计 0（全部散焦也是可执行方案）",
-                     "no_sun": "计 0", "no_feasible_found": "计 0（保守：吸热器保持停机，年度价值为下界）",
-                     "proven_infeasible": "计 0（约束下无任何可运行方案）",
-                     "not_solved": "不计分：该布局年度价值不完整，不参与排名"}
-
-
-def _labels(values: dict) -> dict:
-    return {n: wf.layout_label(n) for n in values}
-
-
-def _sector_share(value, case, n_sectors: int = 12):
-    """Annual absorbed energy per receiver azimuth sector from the layout's own APS plans (flux maps)."""
-    from cspaps.layout_value import eval_grid_shape
-
-    nz, na = eval_grid_shape(case)
-    grid = build_grid(case.receiver, na, nz)
-    acc = np.zeros(na)
-    for r in value.records:
-        if r.plan.counts and r.plan.flux is not None and r.plan.flux.shape == grid.shape:
-            acc += r.hours * (r.plan.flux * grid.to_map(grid.alpha)).sum(axis=0)
-    sector = np.minimum((grid.azimuth_deg // (360.0 / n_sectors)).astype(int), n_sectors - 1)
-    tot = np.bincount(sector, weights=acc, minlength=n_sectors)
-    share = tot / tot.sum() if tot.sum() > 0 else tot
-    return list(share), list((np.arange(n_sectors) + 0.5) * 360.0 / n_sectors)
-
-
-def _value_kpis(values: dict, ranking: pd.DataFrame, bound: dict | None, sset) -> None:
-    first = ranking.iloc[0]
-    win = values[first["name"]]
-    tot = win.totals()
-    lam = tot["lambda_layout"]
-    vl = value_labels(tot.get("basis"))
-    items = [
-        (f"{vl['value']} V（第 1 名）", _format_number(tot["value_mwh"], 0), "MWhₜₕ", wf.layout_label(first["name"]), "good"),
-        (f"{vl['energy']} E", _format_number(tot["energy_mwh"], 0), "MWhₜₕ", "Σ h_s·P_s，各工况自己的 APS 方案"),
-        ("均匀性扣分 λ_L·Π", _format_number(lam * tot["penalty_mwh"], 0), "MWhₜₕ",
-         f"Π = Σ h_s·U_s = {tot['penalty_mwh']:,.0f} · λ_L = {lam:g}"),
-        ("内层求解差距（年度加权）", f"≤ {_pct(tot['inner_gap_annual'], 2)}" if tot["inner_gap_annual"] is not None else "—", "",
-         f"最大单工况 {_pct(tot['max_inner_gap'], 1)} · λ_APS = {tot['lambda_aps']:g}"),
-    ]
-    if bound and bound.get("gap_value_conservative") is not None:
-        items.append(("外层上界差距（保守）", f"≤ {_pct(bound['gap_value_conservative'], 1)}", "",
-                      f"任意布局能量上界 {bound['upper_bound_mwh']:,.0f} MWhₜₕ"))
-    if sset.meta.get("basis") == "clear_sky_design":
-        n_days = len(sset.meta.get("days", []))
-        items.append(("工况集（晴空代表日）", f"{len(sset)}", "个小时",
-                      f"{n_days} 个代表日 · 晴空 DNI {sset.meta.get('clear_sky_model')} · 全场同一 DNI · 指纹 "
-                      f"{sset.fingerprint()[:8]}", "navy"))
-    else:
-        items.append(("工况集", f"{len(sset)}", "个", f"地图 {', '.join(sorted(sset.subset_maps()))} · 指纹 {sset.fingerprint()[:8]}", "navy"))
-    st_ = win.settings
-    items.append(("瞄准策略（每个工况）", "APS", "",
-                  f"{'贪心' if st_.method == 'greedy' else '精确法'} + 联合姿态搜索 {st_.joint_trials} 次"
-                  + (f" + 松弛取整 {st_.certify_rounds} 次" if st_.certify_rounds else "")
-                  + f" · 候选 {len(st_.azimuth_offsets_deg)}×{st_.n_height_levels} · 网格 {st_.grid_shape[0]}×{st_.grid_shape[1]}"
-                  + f" · 设置摘要 {st_.digest()[:8]}", "navy"))
-    _kpis(items)
-
-
-def _decision_callout(values: dict, ranking: pd.DataFrame) -> None:
-    first = ranking.iloc[0]
-    ref = first["reference"]
-    lab = wf.layout_label
-    status = first["comparison_status"]
-    if status == "incomplete":
-        _callout("warn", "年度比较尚未完成", "补齐未求解工况后可以判断两套布局的年度价值。")
-        return
-    if status == "certified_tie":
-        _callout("ok", "给定候选点上已证并列最高", "在这组代表工况与候选瞄准点上，领先布局的年度最优值得分相同。")
-        return
-    if status == "single_layout":
-        _callout("ok", "一套布局已完成年度评分", "比较优劣需要另一套符合场地约束的等镜数布局。")
-        return
-    if status in ("overlapping_bounds", "feasible_scores_only"):
-        _callout("warn", "当前可行方案得分领先 · 优劣尚待确认",
-                 f"{lab(first['name'])} 的可行得分为 {first['value_mwh']:,.2f} MWh 等效。"
-                 + ("候选瞄准模型的年度区间重叠。" if status == "overlapping_bounds"
-                    else "此次两层权重或运行状态无法给出可比较的最优值区间。"))
-        return
-    if first["name"] == ref and len(ranking) > 1:
-        second = ranking.iloc[1]
-        dv = -second["delta_value_mwh"]
-        de, du = -second["delta_energy_mwh"], -second["delta_uniformity_mwh"]
-        _callout("ok", f"{lab(first['name'])} 得分最高 · 已证领先受比较布局",
-                 f"在当前工况和候选瞄准点上比第 2 名 {lab(second['name'])} 多 {dv:,.1f} MWh 等效：其中吸热量贡献 {de:+,.1f}，更均匀受热贡献 {du:+,.1f}。")
-        return
-    row = ranking.loc[ranking["name"] == ref].iloc[0] if (ranking["name"] == ref).any() else None
-    if row is None:
-        return
-    dv, de, du = first["delta_value_mwh"], first["delta_energy_mwh"], first["delta_uniformity_mwh"]
-    source = "更多吸热" if abs(de) >= abs(du) else "更均匀受热"
-    vl = value_labels(first.get("basis") if hasattr(first, "get") else None)
-    _callout("ok", f"{lab(first['name'])} 得分最高，优势主要来自{source}",
-             f"相对 {lab(ref)}：{vl['value']} {dv:+,.1f} MWhₜₕ = {vl['energy']} {de:+,.1f} + 均匀性 {du:+,.1f}（−λ_L·ΔΠ）。"
-             "每一项都来自各布局在同一组工况上自己的 APS 方案，可在“逐工况明细”中逐项核对。")
-
-
-def _ranking_table(ranking: pd.DataFrame) -> pd.DataFrame:
-    def statuses(d):
-        return " · ".join(f"{VALUE_STATUS_ZH.get(k, k)} {v}" for k, v in d.items())
-
-    vl = value_labels(ranking["basis"].iloc[0] if "basis" in ranking and len(ranking) else None)
-    out = pd.DataFrame({
-        "排名": ranking["rank"].map(lambda v: "—" if pd.isna(v) else int(v)),
-        "布局": ranking["name"].map(wf.layout_label), "镜数": ranking["n_heliostats"],
-        f"{vl['value']} V (MWhₜₕ)": ranking["value_mwh"].round(1), f"{vl['energy']} E (MWhₜₕ)": ranking["energy_mwh"].round(1),
-        "均匀性扣分 λ_L·Π (MWhₜₕ)": ranking["weighted_penalty_mwh"].round(1),
-        "ΔV": ranking["delta_value_mwh"].round(1), "ΔE（吸热）": ranking["delta_energy_mwh"].round(1),
-        "−λ_LΔΠ（均匀）": ranking["delta_uniformity_mwh"].round(1),
-        "内层差距": ranking["inner_gap_annual"].map(lambda g: _pct(g, 2)),
-        "工况状态": ranking["status_counts"].map(statuses),
-        "周向扣分对照 Π_circ (MWhₜₕ)": ranking["circ_penalty_mwh"].round(1)})
-    if "land_ha" in ranking:  # land use: J = V - kappa A ranks the layouts
-        kappa = float(ranking["land_weight"].iloc[0]) if len(ranking) else 0.0
-        out.insert(3, "年度目标 J = V − κA (MWhₜₕ)", ranking["objective_mwh"].round(1))
-        out.insert(4, "占地 A（公顷，镜心凸包）", ranking["land_ha"].round(3))
-        out.insert(5, f"土地扣分 κA（κ = {kappa:g}）", ranking["land_penalty_mwh"].round(1))
-        out.insert(8, "ΔJ", ranking["delta_objective_mwh"].round(1))
-        out["κ 切换点（与第一名互换）"] = ranking["kappa_switch"].map(lambda v: "—" if pd.isna(v) else f"{v:.0f}")
-        if "land_ok" in ranking and not ranking["land_ok"].all():
-            out["占地上限"] = ranking["land_ok"].map(lambda ok: "满足" if ok else "超出，不排名")
-    if "value_cv_mwh" in ranking and ranking["value_cv_mwh"].notna().any():
-        # control variate: the hourly centre-aim energy of each scenario's member hours corrects its sampling error
-        out.insert(4, "全年估计 V_cv (MWhₜₕ)", ranking["value_cv_mwh"].round(1))
-    return out
-
-
-NEXT_STEP = {
-    "no_feasible_found": "本次未找到：可增加预算再试（「工况与地图的高级设置」里的联合姿态搜索次数、松弛取整次数）。",
-    "proven_infeasible": "已证无可行方案：核对约束（最低负荷、通量上限、可用镜、是否允许散焦）。",
-    "feasible_shutdown": "可行停机：这些小时吸热为零（单独列出）。若不能接受，降低 λ（更重视吸热量）或放宽约束。",
-    "not_solved": "未求解：重新运行补齐这些工况后才能排名。",
-}
-
-
-def _hotspot_text(case, p) -> None:
-    if p.status in ("no_sun", "not_solved") or p.info.get("hotspot_panel") is None:
-        return
-    allowed = 1 - case.aps.safety_margin
-    frac = p.info.get("peak_to_limit") or 0.0
-    tone = "ok" if frac <= allowed + 1e-9 else ("warn" if frac <= 1 + 1e-9 else "bad")
-    msg = (f"最热点：第 {p.info['hotspot_panel']} 号管屏，方位 {p.info['hotspot_azimuth_deg']:.0f}°、高度 "
-           f"{p.info['hotspot_z_m']:.2f} m，{p.peak_flux_kw_m2:.0f} kW/m²（设备上限的 {100 * frac:.0f}%，项目允许 {100 * allowed:.0f}%）。")
-    if p.status == "feasible_shutdown" or p.p_abs_w <= 0:
-        msg = ("吸收功率为零（全部散焦），CV 无法评价。" if not p.n_active
-               else f"{p.n_active} 面镜保持瞄准，当前吸收功率为零，CV 无法评价。")
-    _callout(tone, "热点", msg)
-
-
-def _ab_block(values: dict, ranking: pd.DataFrame, key: str) -> None:
-    """Read first: the compared layouts side by side -- annual heat, uniformity penalty, combined score."""
-    lam = float(ranking["lambda_layout"].iloc[0])
-    rows = []
-    for _, r in ranking.iterrows():
-        rows.append({"label": wf.layout_label(r["name"]), "energy_mwh": r["energy_mwh"],
-                     "weighted_penalty_mwh": r["weighted_penalty_mwh"],
-                     "value_mwh": r["value_mwh"] if r["complete"] else r["value_partial_mwh"], "rank": r["rank"],
-                     "complete": r["complete"], "n_solved": r["n_solved"], "n_scenarios": r["n_scenarios"],
-                     "interval": r["value_interval_mwh"], "overlap": r.get("interval_overlaps_leader")})
-    shown = rows[:4]
-    a, b = st.container(), st.container()
-    with a:
-        _chart(ab_compare_chart(shown), f"{key}_ab")
-    with b:
-        tbl = pd.DataFrame({
-            "布局": [r["label"] for r in shown],
-            "名次": [("排名待定" if not r["complete"] else int(r["rank"])) for r in shown],
-            "年吸热量 E (MWh)": [round(r["energy_mwh"], 1) for r in shown],
-            "均匀性扣分 λΠ (MWh 等效)": [round(r["weighted_penalty_mwh"], 1) for r in shown],
-            "综合得分 V (MWh 等效)": [round(r["value_mwh"], 1) for r in shown],
-            "可能范围（同模型上界）": [f"{r['interval'][0]:,.1f} – {r['interval'][1]:,.1f}" if r["interval"] else "—"
-                                    for r in shown]})
-        st.dataframe(tbl, hide_index=True)
-        if len(shown) >= 2 and shown[0]["complete"] and shown[1]["complete"]:
-            d_e = shown[0]["energy_mwh"] - shown[1]["energy_mwh"]
-            d_u = -(shown[0]["weighted_penalty_mwh"] - shown[1]["weighted_penalty_mwh"])
-            st.markdown(f"**{shown[0]['label']}** 比 **{shown[1]['label']}** 高 "
-                        f"{shown[0]['value_mwh'] - shown[1]['value_mwh']:+,.1f} MWh 等效 = 吸热量 {d_e:+,.1f} MWh + "
-                        f"受热均匀 {d_u:+,.1f} MWh 等效（λ = {lam:g}）。")
-    pending = [r for r in rows if not r["complete"]]
-    for r in pending:
-        _callout("warn", f"{r['label']}：排名待定",
-                 f"只完成了 {r['n_solved']}/{r['n_scenarios']} 个工况（已完成部分的得分 {r['value_mwh']:,.1f} MWh 等效）。"
-                 "补算剩余工况后才参与排名。")
-    over = [r for r in rows[1:] if r["overlap"]]
-    if over:
-        _callout("info", "区间与第一名重叠",
-                 "、".join(r["label"] for r in over) + " 的同模型上界高于第一名的得分：增加内层计算预算后排名可能改变，"
-                 "这些布局应优先增加预算。")
-    with st.expander("得分、单位与 CV 是什么意思"):
-        st.markdown("- **年吸热量 E**（MWh）= Σ 代表小时 × 吸收功率。\n"
-                    "- **均匀性扣分 λΠ**（MWh 等效）= λ × Σ 代表小时 × 受热不均匀量 U，U = 考核面积 × 热流标准差（MW）。\n"
-                    "- **综合得分 V = E − λΠ**（MWh 等效），用于排名。\n"
-                    "- **CV**（变异系数）= 表面热流的标准差 ÷ 平均值，数值越小，受热越均匀；全场停机时吸收功率为零，CV 无法评价。")
-    status_rows = []
-    for n, v in values.items():
-        tot = v.totals()
-        for stt in ("feasible_shutdown", "no_feasible_found", "proven_infeasible", "not_solved"):
-            if tot["status_counts"].get(stt):
-                status_rows.append({"布局": wf.layout_label(n), "状态": VALUE_STATUS_ZH[stt],
-                                    "工况数": tot["status_counts"][stt], "代表小时": tot["status_hours"].get(stt),
-                                    "计分": VALUE_STATUS_RULE[stt], "下一步": NEXT_STEP[stt]})
-    if status_rows:
-        st.markdown("**需要注意的工况**")
-        st.dataframe(pd.DataFrame(status_rows), hide_index=True)
-
-
-STATUS_MEANING = {
-    "feasible": "找到通过细网格复核（不占用安全裕度）的运行方案。",
-    "feasible_shutdown": "找到了方案，但最优或唯一可行的做法是全部散焦（吸热为零）——这是可执行的决定，不是计算失败。",
-    "no_feasible_found": "本次计算预算内没找到可行运行方案，但没有证明不存在；吸热器按停机计 0，是保守的下界。",
-    "proven_infeasible": "已经证明在当前约束下不存在任何可运行方案（例如不允许散焦而热流上限过低）。",
-    "not_solved": "计算被取消或尚未完成，该工况没有结果；布局的年度价值不完整。",
-}
-
-
-def _status_legend() -> None:
-    """How to read the scenario statuses and what to do next (shown whether or not they occur)."""
-    with st.expander("工况状态怎么读：本次未找到 / 已证无可行 / 可行停机"):
-        st.dataframe(pd.DataFrame([{"状态": VALUE_STATUS_ZH[k], "含义": STATUS_MEANING[k], "计分": VALUE_STATUS_RULE[k],
-                                    "下一步": NEXT_STEP.get(k, "—")} for k in STATUS_MEANING]),
-                     hide_index=True, width="stretch")
-
-
-def _calc_basis(case, values: dict, ranking: pd.DataFrame, sset) -> None:
-    """Parameters, data sources and the solve scope of this result, in one place."""
-    v0 = next(iter(values.values()))
-    stg = v0.settings
-    rec = sset.record()
-    lam_l = float(ranking["lambda_layout"].iloc[0])
-    offs = ", ".join(f"{a:g}°" for a in stg.azimuth_offsets_deg) or "0°"
-    region = ("整个吸热面" if not stg.region_panels and not stg.region_z else
-              f"管屏 {list(stg.region_panels) if stg.region_panels else '全部'}，高度 {list(stg.region_z) if stg.region_z else '全高'}")
-    method = CHOICE_LABELS["aps.method"].get(stg.method, stg.method)
-    with st.expander("本次计算的口径：参数、数据来源和求解范围"):
-        st.dataframe(pd.DataFrame([
-            {"项目": "偏好 λ", "本次取值": f"评价 λ_L = {lam_l:g}；运行 λ_APS = {stg.lam_aps:g}"},
-            {"项目": "安全裕度", "本次取值": f"{stg.safety_margin:.0%}（细网格复核的峰值不超过上限的 {1 - stg.safety_margin:.0%} 才算可行）"},
-            {"项目": "考核区域", "本次取值": region},
-            {"项目": "工况集", "本次取值": f"{rec['n_scenarios']} 个工况，合计 {rec['actual_hours']:,.0f} 实际小时，"
-                                       f"DNI 年能量 {rec['annual_dni_kwh_m2']:,.0f} kWh/m²"},
-            {"项目": "数据来源", "本次取值": str(rec.get("source", "—"))},
-            {"项目": "DNI 地图", "本次取值": "、".join(rec["maps"])},
-            {"项目": "代表小时口径", "本次取值": str(rec.get("hours_basis", "工况清单中的小时数"))},
-            {"项目": "求解方法", "本次取值": f"{method} + 联合姿态复核 {stg.joint_trials} 次"
-                                        + (f" + 松弛取整 {stg.certify_rounds} 轮" if stg.certify_rounds else "")},
-            {"项目": "候选瞄准点（求解范围）", "本次取值": f"周向偏移 {offs} × {stg.n_height_levels} 个高度层（覆盖吸热器高度的 "
-                                                  f"{stg.height_span:.0%}）" + ("，允许散焦" if stg.allow_defocus else "，不允许散焦")},
-            {"项目": "评分网格", "本次取值": f"{stg.grid_shape[1]} 方位 × {stg.grid_shape[0]} 高度"},
-            {"项目": "工况集指纹 / 设置指纹", "本次取值": f"{rec['fingerprint']} / {stg.digest()}（相同才可比较）"},
-        ]), hide_index=True, width="stretch")
-        st.caption("“候选瞄准点”就是求解范围：最优性差距与上界只对这组候选点成立。比较布局时必须用同一工况集指纹和设置指纹。")
-
-
-def _land_advice(case, values: dict, key: str) -> None:
-    """Recommended land weight kappa and the weights at which this ranking changes; one click to use it."""
-    from cspaps.layout_value import recommend_land_weight
-
-    done = [v for v in values.values() if v.totals()["complete"]]
-    if not done:
-        return
-    try:
-        rec = recommend_land_weight(case, done, reference="initial" if "initial" in values else None)
-    except Exception as exc:  # noqa: BLE001 - advice only
-        st.caption(f"暂时无法给出土地权重建议：{exc}")
-        return
-    lines = []
-    if rec.get("kappa") is not None:
-        lines.append(f"推荐 κ ≈ **{rec['kappa']:.0f}** MWhₜₕ／（公顷·年）。依据：{rec['text']}。")
-    for p in rec.get("switch_points", [])[:5]:
-        lines.append(f"κ > {p['kappa']:.0f} 时 {wf.layout_label(p['layout'])} 超过 {wf.layout_label(p['over'])}"
-                     f"（少占 {p['saves_ha']:.2f} 公顷，少 {p['costs_value_mwh']:.0f} MWhₜₕ 年度得分）。")
-    if not rec.get("switch_points"):
-        lines.append("这批布局里没有“更省地但得分更低”的组合，κ 取多大都不改变第一名。")
-    lines.append("有土地报价时：κ = 每公顷年化土地成本 ÷ 每 MWhₜₕ 有用热量价值（在参数设置里填两个价格即可）；"
-                 "只知道最多给多少地时，直接设占地上限 A_max。")
-    _callout("info", "土地权重怎么定", " ".join(lines))
-    if rec.get("kappa") is not None and st.button(f"把 κ = {rec['kappa']:.0f} 写入参数（下次搜索与排名使用）", key=key):
-        st.session_state["case_dict"].setdefault("layout_opt", {})["land_weight"] = round(float(rec["kappa"]), 1)
-        st.session_state["ver"] += 1
-        st.rerun()
-
-
-def _render_values(case, values: dict, ranking: pd.DataFrame, sset, key: str, bound: dict | None = None,
-                   dense: dict | None = None, disp: dict | None = None, run_dir=None, swaps=None,
-                   cross: dict | None = None) -> None:
-    """Formal comparison of layouts by V(L): ranking, decomposition, per-scenario plans, maps, audit."""
-    from cspaps.layout_value import compare_values, eval_grid_shape
-
-    _capture_chart_run({"run_dir": run_dir})
-    key = f"fv_{key}"  # widget keys of this view never collide with the pre-screen view
-    labels = _labels(values)
-    _decision_callout(values, ranking)
-    _ab_block(values, ranking, key)
-    _value_kpis(values, ranking, bound, sset)
-    _calc_basis(case, values, ranking, sset)
-    _status_legend()
-    tabs = st.tabs(["排名与优势分解", "逐工况明细", "工况与 DNI 地图", "与初始布局对照", "最优性与误差", "导出与复算"])
-    with tabs[0]:
-        a, b = st.columns([1.2, 1])
-        with a:
-            _chart(value_decomposition_chart(ranking, labels), f"{key}_decomp")
-        with b:
-            lam_now = float(ranking["lambda_layout"].iloc[0])
-            lam = st.slider("外层权重 λ_L 重新计分（不重新求解瞄准方案）", 0.0, max(2.0, 2 * lam_now), lam_now, 0.05,
-                            key=f"{key}_lam")
-            totals = {n: v.totals() for n, v in values.items()}
-            _chart(lambda_sweep_chart(totals, labels, lam, max(1.0, 2 * lam_now)), f"{key}_sweep")
-        kappa_now = float(ranking["land_weight"].iloc[0]) if "land_weight" in ranking else 0.0
-        kappa = st.slider("土地权重 κ 重新计分（MWhₜₕ／公顷·年，不重新求解瞄准方案）", 0.0,
-                          float(max(500.0, 3 * kappa_now)), kappa_now, 5.0, key=f"{key}_kappa")
-        shown = (compare_values(list(values.values()), lam, reference=ranking["reference"].iloc[0], land_weight=kappa)
-                 if lam != lam_now or kappa != kappa_now else ranking)
-        st.dataframe(_ranking_table(shown), hide_index=True)
-        st.caption("J(L) = V(L) − κ·A(L)，V(L) = Σ_s h_s (P_s − λ_L·U_s)。内层用 λ_APS 选瞄准方案，外层只按 λ_L 对这组方案的 "
-                   "P_s、U_s 重新计分，每个工况的惩罚只扣一次；占地 A 是全部镜心的凸包面积，每套布局只扣一次 κA。"
-                   "κ 切换点：κ 取这个值时该布局与第一名得分相同。周向扣分仅作对照，不参与排名。")
-        _land_advice(case, values, f"{key}_land")
-        if swaps:
-            def _r2(v):
-                return None if v is None else round(float(v), 2)
-
-            st.dataframe(pd.DataFrame([{"轮次": w["round"], "布局": wf.layout_label(w["layout"]) if w.get("layout") else "—",
-                                        "选镜依据": "通量价格" if w.get("pricing") == "dual" else "能量",
-                                        "换位镜数": w["swapped"], "预测 ΔV (MWhₜₕ)": _r2(w.get("predicted_gain_mwh")),
-                                        "ΔV (MWhₜₕ)": _r2(w.get("gain_value_mwh")), "ΔE (MWhₜₕ)": _r2(w.get("gain_energy_mwh")),
-                                        "接受": "是" if w["accepted"] else "否"} for w in swaps]), hide_index=True)
-            if any(w.get("pricing") == "dual" for w in swaps):
-                st.caption("换位（通量价格）：每个工况的 APS 上界给出吸热器各网格的“拥挤价格”；空闲镜位的价值 = 自身功率 − "
-                           "价格 × 它会加上的热流，镜子的代价 = 去掉它损失的 P − λU。按“价值 − 代价”配对换位，"
-                           "预测值是一阶估计，只有在同一工况集上重新求解后 V 提高才接受。")
-            else:
-                st.caption("换位：移出 APS 年吸热最少的镜子、换入定价最高的空闲候选镜位；只有在同一工况集上 V 提高才接受。")
-    names = list(values)
-    with tabs[1]:
-        if len(names) == 1:
-            name = names[0]
-            st.info(f"本次正式排名只有一套可排名布局：{labels[name]}。以下显示该布局的逐工况结果。")
-            lam = float(ranking["lambda_layout"].iloc[0])
-            table = values[name].table(lam)
-            columns = ["scenario_id", "map_id", "hours", "elevation_deg", "azimuth_deg", "dni_w_m2",
-                       "status", "p_abs_mw", "u_mw", "contribution_mwh"]
-            view = table[[column for column in columns if column in table]].rename(columns={
-                "scenario_id": "工况", "map_id": "DNI 地图", "hours": "代表小时 h",
-                "elevation_deg": "太阳高度 (°)", "azimuth_deg": "太阳方位 (°)", "dni_w_m2": "工况 DNI (W/m²)",
-                "status": "状态", "p_abs_mw": "吸收功率 P (MW)", "u_mw": "均匀性扣分 U (MW)",
-                "contribution_mwh": "年度贡献 (MWhₜₕ)"})
-            view["状态"] = view["状态"].map(VALUE_STATUS_ZH).fillna(view["状态"])
-            st.dataframe(view, hide_index=True, height=360, key=f"{key}_single_scenarios")
-        else:
-            c1, c2, c3 = st.columns(3)
-            na = c1.selectbox("布局 A", names, index=0, format_func=labels.get, key=f"{key}_la")
-            others = [n for n in names if n != na]
-            default_b = others.index("initial") if "initial" in others else 0
-            nb = c2.selectbox("布局 B", others, index=default_b, format_func=labels.get, key=f"{key}_lb")
-            lam = float(ranking["lambda_layout"].iloc[0])
-            ta, tb = values[na].table(lam), values[nb].table(lam)
-            # sort the scenarios by their contribution to the score difference A - B (largest effect first)
-            diff = ta["contribution_mwh"] - tb["contribution_mwh"]
-            order = np.argsort(-np.abs(diff.to_numpy()), kind="stable")
-            ta, tb, diff = ta.iloc[order].reset_index(drop=True), tb.iloc[order].reset_index(drop=True), diff.iloc[order]
-            _chart(scenario_contrib_chart({na: ta, nb: tb}, labels, lam), f"{key}_contrib")
-            view = pd.DataFrame({
-                "对分差的贡献 A − B (MWh 等效)": diff.round(2).to_numpy(),
-                "工况": ta["scenario_id"], "DNI 地图": ta["map_id"], "代表小时 h": ta["hours"].round(2),
-                "太阳 高度/方位 (°)": [f"{e:.1f} / {z:.0f}" for e, z in zip(ta["elevation_deg"], ta["azimuth_deg"])],
-                "工况 DNI": ta["dni_w_m2"].round(0),
-                "A 状态": ta["status"].map(VALUE_STATUS_ZH), "A: P (MW)": ta["p_abs_mw"].round(3), "A: U (MW)": ta["u_mw"].round(3),
-                "A: 贡献 (MWhₜₕ)": ta["contribution_mwh"].round(1),
-                "B 状态": tb["status"].map(VALUE_STATUS_ZH), "B: P (MW)": tb["p_abs_mw"].round(3), "B: U (MW)": tb["u_mw"].round(3),
-                "B: 贡献 (MWhₜₕ)": tb["contribution_mwh"].round(1)})
-            ev = st.dataframe(view, hide_index=True, height=320, on_select="rerun", selection_mode="single-row",
-                              key=f"{key}_rows")
-            st.caption(f"A = {labels[na]}，B = {labels[nb]}。按对两方案分差的贡献从大到小排序；贡献 = h·(P − λ_L·U)，"
-                       "只对“可行运行”工况计入。点一行在下方用同一色标对照两套镜位、逐镜日照和接收器热流。")
-            rows = getattr(getattr(ev, "selection", None), "rows", None) or [0]
-            sid = str(ta["scenario_id"].iloc[int(rows[0])])
-            st.markdown(f"**工况 {sid}** · 对分差的贡献 {float(diff.iloc[int(rows[0])]):+,.2f} MWh 等效")
-            i = sset.index(sid)
-            nz, nax = eval_grid_shape(case)
-            grid = build_grid(case.receiver, nax, nz)
-            m = sset.samples.map_of(i)
-            pa, pb = values[na].plan(sid), values[nb].plan(sid)
-            zmax = max(float(np.max(p.flux)) if p.flux is not None else 0.0 for p in (pa, pb)) / 1e3 or None
-            dmax = max(float(np.max(pa.dni)), float(np.max(pb.dni))) if pa.dni.size else None
-            l, r = st.columns(2)
-            for col, name, p in ((l, na, pa), (r, nb, pb)):
-                with col:
-                    st.markdown(f"**{labels[name]}** · {VALUE_STATUS_ZH.get(p.status, p.status)}")
-                    _kpis([("P", f"{p.p_abs_w / 1e6:.3f}", "MW"), ("U", f"{p.u_w / 1e6:.3f}", "MW", f"CV {_format_number(p.cv_2d, 3)}"),
-                           ("J = P − λ_APS·U", f"{p.objective_w / 1e6:.3f}", "MW", f"差距 ≤ {_pct(p.gap, 2)}"),
-                           ("峰值", f"{p.peak_flux_kw_m2:.0f}", "kW/m²", f"散焦 {p.n_defocused} 面")])
-                    v = values[name]
-                    _chart(field_dni_map(case, v.xyz, v.ids, p.dni, dni_map=m,
-                                         sun_angles=(sset.samples.elevation[i], sset.samples.azimuth[i]),
-                                         map_scale=float(sset.samples.dni[i]) if m.unit == "factor" else 1.0,
-                                         title=f"{sid} 镜场 DNI（底图为该工况的场地 DNI 地图）", cmin=0, cmax=dmax, height=400),
-                           f"{key}_dni_{name}_{sid}")
-                    if p.flux is not None:
-                        hs = ({"azimuth_deg": p.info["hotspot_azimuth_deg"], "z_m": p.info["hotspot_z_m"]}
-                              if p.info.get("hotspot_azimuth_deg") is not None else None)
-                        _chart(receiver_aims_map(case, grid, p.flux, p.aim_azimuth, p.aim_z, p.active, v.ids, p.dni,
-                                                 title="吸热器热流与瞄准点（该布局自己的 APS 方案）", zmax=zmax, height=380,
-                                                 hotspot=hs, cmin=0, cmax=dmax,
-                                                 spots=_spots(case, v.xyz, p.aim_azimuth, p.aim_z, sset.samples.elevation[i],
-                                                              sset.samples.azimuth[i])), f"{key}_rec_{name}_{sid}")
-                        _hotspot_text(case, p)
-    with tabs[2]:
-        tbl = sset.table()
-        a, b = st.columns([1, 1])
-        with a:
-            _chart(scenario_sky_chart(tbl), f"{key}_sky")
-        with b:
-            rec = sset.record()
-            st.markdown(f"- 工况数 **{rec['n_scenarios']}**，代表小时合计 {rec['total_hours']:,.0f} h，DNI 能量 {rec['annual_dni_kwh_m2']:,.0f} kWh/m²\n"
-                        f"- 来源：{rec.get('source', '—')}\n- 生成：{rec.get('generation', '—')}\n"
-                        f"- 地图分配：{rec.get('map_assignment', '—')}；每张地图的工况数 {rec.get('states_per_regime', '—')}\n"
-                        f"- 指纹 `{rec['fingerprint']}`：比较布局时工况集、地图、代表小时数、两项权重和求解精度都相同")
-        maps = sset.subset_maps()
-        cols = st.columns(min(3, max(len(maps), 1)))
-        any_xyz = next(iter(values.values())).xyz
-        for k, (mid, m) in enumerate(maps.items()):
-            with cols[k % len(cols)]:
-                _chart(dni_map_chart(case, m, title=f"{mid}", xyz=any_xyz), f"{key}_map_{mid}")
-                st.caption(f"{m.description} · 单位 {m.unit} · {m.normalization}")
-        st.dataframe(pd.DataFrame([{"地图": k, "单位": m.unit, "来源": m.source, "坐标系": m.crs, "插值": m.interpolation,
-                                    "归一化": m.normalization, "栅格": f"{m.x.size}×{m.y.size} · {m.cell_m:g} m",
-                                    "范围": f"{m.values.min():.3f} – {m.values.max():.3f}"} for k, m in maps.items()]),
-                     hide_index=True)
-        st.dataframe(tbl, hide_index=True, height=280)
-    with tabs[3]:
-        if "initial" not in values:
-            st.info("本次比较没有初始布局。")
-        else:
-            other = [n for n in ranking["name"] if n != "initial"]
-            pick = st.selectbox("对照的布局", other, format_func=labels.get, key=f"{key}_cmp") if other else None
-            if pick:
-                from cspaps.layout_value import displacement
-
-                d = displacement(values["initial"].xyz, values[pick].xyz)
-                ti, tp = values["initial"].totals(), values[pick].totals()
-                _kpis([(f"{value_labels(tp.get('basis'))['value']} ΔV", f"{tp['value_mwh'] - ti['value_mwh']:+,.1f}", "MWhₜₕ",
-                        f"{labels[pick]} − 初始布局"),
-                       ("吸热量 ΔE", f"{tp['energy_mwh'] - ti['energy_mwh']:+,.1f}", "MWhₜₕ"),
-                       ("均匀性 −λ_LΔΠ", f"{-ti['lambda_layout'] * (tp['penalty_mwh'] - ti['penalty_mwh']):+,.1f}", "MWhₜₕ"),
-                       ("移动的镜子", f"{d.get('n_moved', '—')}", "面",
-                        f"平均移动 {d.get('mean_move_m', 0):.1f} m · 最大 {d.get('max_move_m', 0):.0f} m" if d.get("comparable") else "")])
-                a, b = st.columns([1.3, 1])
-                with a:
-                    match = (d["match_from"], d["match_to"], d["distance_m"]) if d.get("comparable") else None
-                    _chart(layout_overlay(case, values["initial"].xyz, values[pick].xyz, match,
-                                          ("初始布局", labels[pick])), f"{key}_overlay")
-                with b:
-                    sh_p, cen = _sector_share(values[pick], case)
-                    sh_i, _ = _sector_share(values["initial"], case)
-                    _chart(receiver_rose(sh_p, cen, ("初始布局", sh_i)), f"{key}_rose")
-                    st.caption("各朝向（30° 扇区）分得的全年吸收热量占比，来自各布局自己的逐工况 APS 方案热流。")
-    with tabs[4]:
-        tables = {n: v.table() for n, v in values.items()}
-        _chart(inner_gap_chart(tables, labels), f"{key}_gap")
-        st.caption("内层差距 = 1 − 本工况方案的 J / 该工况的可证上界（联合姿态支撑平面或无遮挡能量上界）。"
-                   "差距越小，P_s、U_s 越接近该布局在这个工况下的最优运行能力。")
-        rows = []
-        for n, v in values.items():
-            tot = v.totals()
-            for stt, cnt in tot["status_counts"].items():
-                rows.append({"布局": labels[n], "状态": VALUE_STATUS_ZH.get(stt, stt), "工况数": cnt,
-                             "代表小时": tot["status_hours"].get(stt), "计入规则": VALUE_STATUS_RULE.get(stt, "")})
-        st.dataframe(pd.DataFrame(rows), hide_index=True)
-        if bound:
-            st.markdown(f"**外层上界**：{bound.get('applies_to', '')}。任意 N 面镜布局、任意瞄准点的年吸收热量 ≤ "
-                        f"{bound.get('upper_bound_mwh', 0):,.0f} MWhₜₕ（单镜潜力 + 圆盘堆积，按工况地图取每个栅格的 DNI 最大值）；"
-                        f"由于 U ≥ 0，V ≤ E ≤ 上界，保守差距 {_pct(bound.get('gap_value_conservative'), 1)}。")
-        if dense:
-            d = pd.DataFrame(dense["rows"])
-            st.markdown(f"**代表工况误差**：同一布局在 {dense['n_scenarios']} 个更密工况上的复核"
-                        f"（排序{'一致' if dense['same_order'] else '不一致'}）。")
-            st.dataframe(pd.DataFrame({"布局": d["name"].map(wf.layout_label), "V（代表工况）": d["value_rep_mwh"].round(1),
-                                       "V（更密工况）": d["value_dense_mwh"].round(1), "V 误差 %": d["value_error_pct"].round(2),
-                                       "E 误差 %": d["energy_error_pct"].round(2)}), hide_index=True)
-        if cross:
-            ok = cross["winner_still_ahead"]
-            _callout("ok" if ok else "warn", "独立云图复核" + ("：胜出布局仍领先" if ok else "：胜出布局不再领先"),
-                     f"换一组随机云图（种子 {cross['seed']}）重新求解：胜出布局领先初始布局 "
-                     f"{cross['lead_formal_mwh']:+,.0f} → {cross['lead_independent_mwh']:+,.0f} MWhₜₕ。"
-                     + ("" if ok else "说明优势来自躲开固定位置的云影（对云图过拟合），不是可靠的设计结论；"
-                                      "请增加云图张数，或改用持久性的空间 DNI 地图。"))
-        st.caption("小镜场的内层（联合姿态穷举）与外层（全部候选组合）都有穷举对照测试（tests/test_layout_value.py）。"
-                   "中心瞄准的逐时复核只验证中心瞄准指标，不用于 V(L)。")
-    with tabs[5]:
-        if run_dir is not None:
-            vdir = Path(run_dir) / "formal" / "values"
-            if not vdir.exists():
-                vdir = Path(run_dir) / "values"
-            if vdir.exists():
-                for csv in sorted(vdir.glob("*/scenario_values.csv")):
-                    st.download_button(f"下载 {wf.layout_label(csv.parent.name.replace('_plus_', '+'))} 的逐工况记录",
-                                       csv.read_bytes(), file_name=f"{csv.parent.name}_scenario_values.csv",
-                                       key=f"{key}_dl_{csv.parent.name}")
-                rk = vdir / "formal_ranking.csv"
-                if rk.exists():
-                    st.download_button("下载排名表", rk.read_bytes(), file_name=rk.name, key=f"{key}_dl_rank")
-                st.caption(f"逐镜瞄准方案：{vdir}/<布局>/aims/<工况>.csv（编号、坐标、DNI、是否工作、瞄准方位与高度、吸收功率）。")
-                if st.button("仅凭导出文件复算全部得分", key=f"{key}_recompute"):
-                    lam = float(ranking["lambda_layout"].iloc[0])
-                    rec = wf.task_rescore(vdir, lam)["summary"]["layouts"]
-                    mem = {export_name(n): v.totals(lam)["value_mwh"] for n, v in values.items()}
-                    st.session_state[f"{key}_recheck"] = [
-                        {"布局": wf.layout_label(r["layout"].replace("_plus_", "+")), "复算 V": round(r["value_mwh"], 4),
-                         "界面 V": round(mem.get(r["layout"], float("nan")), 4),
-                         "一致": "✓" if abs(r["value_mwh"] - mem.get(r["layout"], np.inf)) < 1e-6 * max(1.0, abs(r["value_mwh"]))
-                         else "✗"} for r in rec]
-                if st.session_state.get(f"{key}_recheck"):
-                    st.dataframe(pd.DataFrame(st.session_state[f"{key}_recheck"]), hide_index=True)
-        st.latex(r"V(L)=\sum_s h_s\,\big(P_s-\lambda_L\,U_s\big),\qquad U_s=A_H\,\sigma_H(q_s)")
-        st.caption("复算只需 scenario_values.csv 的 hours、p_abs_mw、u_mw、status 四列和 λ_L：对 status = feasible 的行求和。")
 
 
 def res_case(res: dict):
@@ -4202,39 +2537,8 @@ def _ops_replay(case, historical: dict | None = None) -> None:
 # --------------------------------------------------------------------------- theory
 
 def page_theory(case) -> None:
-    _hero("方法与理论", "两个优化问题的数学表述、解的存在性与可证明上界",
-          "本页说明软件求解的是什么问题、为什么最优解存在、软件如何证明给出的方案离全局最优有多远，以及模型的适用范围。")
-    t1, t2, t3, t5, t4 = st.tabs(["光学模型", "问题一 · 瞄准优化", "问题二 · 布局优化", "年度价值 · 空间 DNI", "适用范围"])
-    with t5:
-        _section(None, "工况与空间 DNI 地图")
-        st.markdown("每个代表工况 $s$ 给出太阳方向、代表小时数 $h_s$ 和一张覆盖整个场地的 DNI 地图 $D_s(x,y)$。"
-                    "地图定义在场地坐标里（x 东、y 北，原点为塔底），与布局无关：第 $i$ 面镜读 $D_s(x_i,y_i)$，"
-                    "移动镜位就在同一张图上按新坐标重新取值。地图为规则栅格，双线性插值，栅格外取边缘值。")
-        st.latex(r"D_s(x,y)=G_s\,f_{r(s)}(x,y),\qquad \frac{1}{|\Omega|}\int_\Omega f_r\,dA=1")
-        st.markdown("$G_s$ 来自站址逐时 DNI；$f_r$ 是地图（倍数），平均为 1 时只在空间上重新分配辐照。"
-                    "逐时数据按日轮换分配到各地图 $r$，在每张地图的小时内按 DNI 能量加权聚类出代表工况，"
-                    "$G_s h_s$ 等于成员小时的 DNI 能量，因此")
-        st.latex(r"\sum_s h_s\,\overline{D_s}^{\,\Omega}=\sum_s h_s G_s=\sum_t w_t G_t")
-        _section(None, "内层：每个布局、每个工况各自求解问题一")
-        st.latex(r"a_s(L)=\arg\max_{a}\;P_s(a)-\lambda_{APS}\,U_s(a),\qquad U_s=A_H\,\sigma_H(q_s)")
-        st.markdown("$P_s$ 为该方案联合姿态下（阴影遮挡按各镜自己的姿态重算）的吸收功率，$U_s$ 为考核区二维吸收热流的面积加权"
-                    "标准差乘面积，在与布局无关的固定网格上计算；全部散焦是可行的停机方案，所以最优解存在。")
-        _section(None, "外层：同一组方案上的年度价值")
-        st.latex(r"V(L)=\sum_s h_s\big(P_s-\lambda_L U_s\big)=E(L)-\lambda_L\,\Pi(L),\qquad "
-                 r"E=\sum_s h_sP_s,\;\;\Pi=\sum_s h_sU_s")
-        st.markdown(r"- λ_L = λ_APS 时 $V=\sum_s h_s J_s$；两者不同时内层权重决定运行策略，外层权重评价它实现的功率与均匀性，"
-                    "每个工况的惩罚只扣一次。\n"
-                    r"- 方案固定时 $V$ 对 λ_L 是直线，斜率 $-\Pi$：改变 λ_L 不需要重新求解。" "\n"
-                    r"- 两个布局之差 $V_A-V_B=(E_A-E_B)-\lambda_L(\Pi_A-\Pi_B)$，前一项是“更多吸热”，后一项是“更均匀受热”。" "\n"
-                    "- 先在每个工况考核热流不均匀，再累计年度价值，不同时间的热点不会在年平均图上相互抵消。")
-        _section(None, "状态与计分")
-        st.dataframe(pd.DataFrame({"状态": [VALUE_STATUS_ZH[k] for k in VALUE_STATUS_RULE],
-                                   "计入年度价值": list(VALUE_STATUS_RULE.values())}), hide_index=True)
-        _section(None, "最优性结论的范围")
-        st.markdown("- **内层**：每个工况给出可证上界与差距（小镜场穷举联合姿态即证最优）。\n"
-                    r"- **外层**：任意 N 面镜布局、任意瞄准点，$V\le E\le$ 单镜潜力 + 圆盘堆积上界；地图下每个栅格取 DNI 最大值，"
-                    "上界只对所用工况集成立。\n"
-                    "- **采样**：在更密工况上复核胜出布局与初始布局，报告代表工况的误差与排序是否一致。")
+    _hero("方法与理论", "瞄准策略与约束", "了解单镜光学响应、允许能流密度（AFD）与整场复核。")
+    t1, t2, t4 = st.tabs(["光学模型", "APS 瞄准优化", "适用范围"])
     with t1:
         _section(None, "单镜功率链")
         st.latex(r"P_i = \mathrm{DNI}_i\,A\;\eta_{\cos}\;\rho\,c\;\eta_{shd}\;\eta_{blk}\;\eta_{att}\;\eta_{int}")
@@ -4247,13 +2551,13 @@ def page_theory(case) -> None:
         st.markdown("$K_{ikj}$ 为镜 $i$ 瞄准候选点 $k$ 时在吸热器网格 $j$ 上的单位 DNI 热流响应，$x_{ik}\\in\\{0,1\\}$ 为瞄准选择。")
     with t2:
         _section(None, "问题表述")
-        st.markdown("给定镜场坐标、镜面数量与尺寸、吸热器三维坐标与 DNI 分布 $D_i$，控制变量为每面定日镜的瞄准点。")
+        st.markdown("给定镜场、吸热器几何与 DNI 分布 $D_i$，逐格检查允许能流密度 AFD。若厂家给出吸收口径，先换算为等效入射限值。")
         st.latex(r"\bar q_H=\frac{1}{A_H}\sum_{j\in H}A_jq_j,\qquad \sigma_H=\sqrt{\frac{1}{A_H}\sum_{j\in H}A_j(q_j-\bar q_H)^2},"
                  r"\qquad \mathrm{CV}_{2D}=\sigma_H/\bar q_H")
         st.latex(r"\textbf{加权模式：}\quad \max_{x}\; P_{abs}(x)-\lambda\,A_H\,\sigma_H(x)"
-                 r"\quad \text{s.t.}\;\; \sum_k x_{ik}\le 1,\;\; Q_j(x)\le(1-m)\,Q^{max}_j")
+                 r"\quad \text{s.t.}\;\; \sum_k x_{ik}\le 1,\;\; Q_j(x)\le(1-m)\,\mathrm{AFD}_j")
         st.latex(r"\textbf{上限模式：}\quad \max_{x}\; P_{abs}(x)\quad \text{s.t.}\;\; \mathrm{CV}_{2D}\le\varepsilon,\;"
-                 r"P_H\ge P_{min},\; Q_j\le(1-m)Q^{max}_j")
+                 r"P_H\ge P_{min},\; Q_j\le(1-m)\mathrm{AFD}_j")
         st.markdown("超参数 $\\lambda$ 控制均匀性的重要性：$A_H\\sigma_H=\\mathrm{CV}_{2D}\\,P_H$，"
                     "所以目标等价于 $P_{abs}-\\lambda\\,\\mathrm{CV}_{2D}\\,P_H$；考核区为整个吸热器时即 $P(1-\\lambda\\,\\mathrm{CV})$。")
         _section(None, "最优解存在吗？")
@@ -4269,52 +2573,10 @@ def page_theory(case) -> None:
                     "4. 松弛引导取整（确定性 + 随机取整）→ 通量修复 → 局部搜索，保留更优方案；\n"
                     "5. 自适应细网格、完整光斑复核，超限热点加入约束重解；\n"
                     "6. 小规模问题可用 SCIP 求混合整数二阶锥规划的精确最优作为基准。")
-    with t3:
-        _section(None, "问题表述")
-        st.markdown(r"给定场地 $\\Omega$、镜数 $N$、镜面尺寸、吸热器三维坐标和经纬度（决定全年太阳轨迹与 DNI）：")
-        st.latex(r"\max_{X=(x_1,\dots,x_N)}\;E(X)=\sum_{t} w_t\sum_i P_i(X,t)\quad \text{s.t.}\;\;x_i\in\Omega,\;\;"
-                 r"\|x_i-x_j\|\ge d\;\;(i\ne j)")
-        st.markdown("$E$ 包含余弦、阴影、遮挡、衰减、截断；全年按 DNI 加权的代表太阳位置积分（能量守恒）。")
-        _section(None, "为什么布局必须考虑均匀性")
-        st.markdown(r"圆柱外置式吸热器的每一侧只被朝向它的定日镜照射：位于方位 $\phi_i$ 的定日镜，其光斑在像平面上落在"
-                    r"宽 $2R$ 的吸热器轮廓内，表面方位 $\phi$ 对应横向坐标 $u=R\sin(\phi-\phi_i)$（$|\phi-\phi_i|<90°$）。"
-                    "各周向列分得的功率比例为")
-        st.latex(r"s_{ij}=\frac{\Phi\!\left(\tfrac{R\sin(\phi_{j+1}-\phi_i)}{\sigma_i}\right)-"
-                 r"\Phi\!\left(\tfrac{R\sin(\phi_j-\phi_i)}{\sigma_i}\right)}{\Phi(R/\sigma_i)-\Phi(-R/\sigma_i)}")
-        st.markdown("APS 只能沿高度、在几度范围内移动瞄准点，大量光斑相互重叠后可以抹平每块管屏（扇区）内部的起伏，"
-                    "但不能把北侧的热流搬到南侧。按管屏分组的方差分解")
-        st.latex(r"\sigma^2_{2D}=\underbrace{\sigma^2_{circ}}_{\text{管屏之间，由布局决定}}+"
-                 r"\underbrace{\overline{\sigma^2_{管屏内}}}_{\text{APS 可调}}")
-        st.markdown("说明周向部分是问题一的均匀度惩罚中任何瞄准策略都去不掉的部分。只按全年能量布置时，"
-                    "高纬度场址的镜子会集中在塔北侧（余弦效率高），吸热器南侧几乎不受热。因此问题二的目标取")
-        st.latex(r"\max_X\;J(X)=\sum_t w_t\Big[P_t(X)-\lambda_L\,A_H\,\sigma_{circ,t}(X)\Big]"
-                 r"=\sum_t w_t\,P_t\,(1-\lambda_L\,\mathrm{CV}_{circ,t})")
-        st.markdown(r"与问题一的加权目标同构，$\lambda_L$ 是布局阶段均匀性的重要性超参数；$\lambda_L=0$ 退化为只追求全年能量。"
-                    r"固定生成参数时，从候选镜位中选 $N$ 个是 $\max J(x),\ \sum x=N$；$J$ 对松弛变量是凹函数，"
-                    "用交换局部搜索求解，并用 Frank–Wolfe 上界（线性子问题为取前 $N$ 大）证明选择的差距。"
-                    "候选镜位的功率按“加入当前布局后”的阴影遮挡计算（只有已选镜子遮挡），选择与定价交替迭代，"
-                    "只接受使真实目标值提高的一步——避免把从不建造的候选镜位的遮挡算进来，选出孤立的远处镜位。")
-        _section(None, "最优布置存在吗？")
-        st.write("搜索返回的合规布置是可行性的直接证据，有限候选中必能取到最大值。"
-                 "连续场地上的存在性还要求目标在非空紧集上上半连续。采样遮挡可能随镜位跳变。"
-                 "当给定镜数超过圆盘堆积容量上界时，可以排除所有布置。")
-        _section(None, "上界：任意布局都不可能超过的能量")
-        st.latex(r"E(X)\le\sum_i e_0(x_i)=\int_0^\infty\#\{i:e_0(x_i)\ge t\}\,dt\le\int_0^\infty\min\big(N,\mathrm{cap}(L_t)\big)\,dt")
-        st.markdown("- $e_0(x)$：单镜在无邻镜干扰时的全年吸收热量（余弦、反射、衰减、截断、按光斑在各管屏上分布加权的吸收率）；\n"
-                    "- 镜距 $\\ge d$ 的点集，Voronoi 胞与半径 $d/\\sqrt3$ 圆盘之交互不重叠，面积 $\\ge\\sqrt3d^2/2$（Fejes Tóth），"
-                    "得到 $\\mathrm{cap}(S)\\le \\mathrm{area}(S\\oplus B(d/\\sqrt3))/(\\sqrt3 d^2/2)$；\n"
-                    "- 栅格上的严格做法：对每个格子求对格内**任意位置、任意瞄准点**都成立的上界——余弦按方向最大偏转、"
-                    "衰减按最短斜距、截断按包含吸热器轮廓的矩形在最小光斑下的高斯质量、吸收率按光斑可达管屏的最大值；"
-                    "圆盘膨胀半径再加 √2 个格宽。每一步都是不等式，不依赖采样密度。")
-        _section(None, "搜索方法")
-        st.markdown("径向交错 / 仿生螺旋参数化生成器铺满场地 → 每个参数向量用交换搜索选出使 J 最大的 N 个镜位（λ_L = 0 时即年收益最高的 N 个）→ "
-                    "差分进化 + 局部模式搜索 → 入围方案用更细采样和受限 APS 复核排名 → 低收益镜位与未用候选换位 → "
-                    "镜数、边界、禁排区、最小镜距最终校验 → 上界与差距。")
     with t4:
         st.markdown("- 证书是针对**模型**的：候选瞄准点集合、求解网格与复核热点、代表工况采样。加密候选点和工况后，结论随之收敛。\n"
                     "- HFLCAL 把光斑视为圆高斯，大入射角下偏保守约 1%；可用内置 MCRT 或导出 SolTrace 对标校验。\n"
                     "- 未建模吸热器内部传热；温度约束由逐管屏通量上限、高度分布系数和偏差系数代替。\n"
-                    "- 布局上界忽略阴影遮挡并允许最密堆积，因此偏乐观；真实全局最优介于本方案与上界之间。\n"
                     "- 演示算例的气象为阿克塞地区 NASA POWER 2024 年逐时 DNI，镜场与吸热器尺寸为模拟设计输入，"
                     "客户提供真实数据后直接替换即可。")
 
@@ -4682,34 +2944,21 @@ def _stress_suite(case) -> None:
 
 
 def _solver_benchmark(case) -> None:
-    from cspaps.benchmark import INNER_METHODS, INNER_ZH, OUTER_METHODS, OUTER_ZH
+    from cspaps.benchmark import INNER_METHODS, INNER_ZH
 
-    st.write("在相同条件下比较求解器：同一场地、镜数、DNI 空间图、权重和计算时间。只有通过细网格复核（不占用安全裕度）的方案"
-             "才计入；所有内层方法都对同一个上界（各方法得到的最小有效上界）计算差距，外层布局都用正式年度价值 V(L) 评分，"
-             "并在另一组留出工况（不同代表太阳位置与云图）上重新排名。")
-    part = st.radio("比较", ["inner", "outer"], horizontal=True, key="sb_part",
-                    format_func=lambda v: {"inner": "内层：单时刻瞄准", "outer": "外层：布局搜索"}[v])
+    st.write("在相同镜场、日照、AFD 和计算时间下比较瞄准求解器。仅统计通过细网格复核的方案。")
     c1, c2, c3 = st.columns(3)
-    budget = c1.number_input("每个方法的时间预算 (s)", value=60 if part == "inner" else 300, step=10, min_value=5,
-                             key=f"sb_budget_{part}")
-    if part == "inner":
-        n_states = c2.number_input("工况数（按 h×DNI 最大取）", value=4, min_value=1, step=1, key="sb_states")
-        tighten = c3.checkbox("收紧热流限制使其起作用", value=False, key="sb_tight",
-                              help="把所有管屏限值乘以系数，使中心瞄准在夏至正午超限约 30%。")
-        factor = None
-        if tighten:
-            factor = st.slider("限值系数", 0.2, 1.0, 0.6, 0.05, key="sb_factor")
-        methods = st.multiselect("方法", list(INNER_METHODS), default=list(INNER_METHODS), key="sb_inner_m",
-                                 format_func=lambda m: INNER_ZH[m])
-        _job_button("sbench", "运行内层比较", wf.task_solver_benchmark, "inner", int(n_states), float(budget),
-                    limit_factor=factor, methods=tuple(methods) or None)
-    else:
-        seeds = c2.multiselect("随机种子", [1, 2, 3, 4], default=[1, 2], key="sb_seeds")
-        methods = st.multiselect("方法", list(OUTER_METHODS), default=list(OUTER_METHODS), key="sb_outer_m",
-                                 format_func=lambda m: OUTER_ZH[m])
-        st.caption("外层比较每个方法、每个种子都要跑一次布局搜索和两次正式年度价值评估，耗时约为预算的数倍。")
-        _job_button("sbench", "运行外层比较", wf.task_solver_benchmark, "outer", budget_s=float(budget),
-                    seeds=tuple(seeds) or (1,), methods=tuple(methods) or None)
+    budget = c1.number_input("每个方法的时间预算 (s)", value=60, step=10, min_value=5, key="sb_budget_inner")
+    n_states = c2.number_input("工况数（夏至正午晴空及云影位置）", value=4, min_value=1, step=1, key="sb_states")
+    tighten = c3.checkbox("收紧热流限制使其起作用", value=False, key="sb_tight",
+                          help="把所有管屏限值乘以系数，使中心瞄准在夏至正午超限约 30%。")
+    factor = None
+    if tighten:
+        factor = st.slider("限值系数", 0.2, 1.0, 0.6, 0.05, key="sb_factor")
+    methods = st.multiselect("方法", list(INNER_METHODS), default=list(INNER_METHODS), key="sb_inner_m",
+                             format_func=lambda m: INNER_ZH[m])
+    _job_button("sbench", "比较 APS 算法", wf.task_solver_benchmark, "inner", int(n_states), float(budget),
+                limit_factor=factor, methods=tuple(methods) or None)
     _job_error("sbench")
     r = st.session_state.get("res_sbench")
     if not r:
@@ -4717,38 +2966,36 @@ def _solver_benchmark(case) -> None:
     if "inner_summary" in r:
         agg = r["inner_summary"]
         lim = r["summary"].get("limit_factor")
-        _section(None, "内层：每种方法的汇总", f"热流限值 {r['summary']['max_flux_kw_m2']:.0f} kW/m²"
+        _section(None, "瞄准算法汇总", f"热流限值 {r['summary']['max_flux_kw_m2']:.0f} kW/m²"
                  + (f"（原值 × {lim:g}）" if lim else "") + "；差距相对于该工况所有方法中最小的有效上界。")
         show = agg.rename(columns={"方法": "方法名", "states": "工况数", "feasible": "可行工况",
-                                   "hours_weighted_objective_mwh": "按小时加权目标 (MWh)",
+                                   "objective_sum_mw": "各工况目标值之和 (MW)",
                                    "mean_gap_to_best_bound": "平均差距", "max_gap_to_best_bound": "最大差距",
                                    "mean_loss_to_best_found": "离最好方案平均损失", "time_s": "总时间 (s)",
                                    "all_within_budget": "都在预算内"})
-        st.dataframe(show.drop(columns=["method", "objective_sum_mw"], errors="ignore"), hide_index=True, width="stretch")
+        st.dataframe(show.drop(columns=["method", "hours_weighted_objective_mwh"], errors="ignore"), hide_index=True, width="stretch")
         with st.expander("逐工况明细"):
             st.dataframe(r["inner"], hide_index=True, width="stretch")
-    if "outer_summary" in r:
-        verification = r["summary"]["outer"]["held_out"]
-        _section(None, "外层：布局搜索", f"设计工况得到年度价值 V。复核集包含 {verification['new_states']} 个新工况，"
-                 f"{verification['shared_states']} 个工况与设计集相同。")
-        if not verification["new_states"]:
-            st.info("同组工况不能验证排名的泛化能力。可在工况参数中指定另一张复核工况表。")
-        st.dataframe(r["outer_summary"].drop(columns=["method"], errors="ignore"), hide_index=True, width="stretch")
-        with st.expander("每次运行"):
-            st.dataframe(r["outer"], hide_index=True, width="stretch")
     _show_files(r, images=[])
 
 
 def page_parameters(case) -> None:
     _hero("算例", "参数设置", "全部输入都在一个 YAML 算例里。按设备与计算任务分组编辑；输入框旁的问号说明含义和单位，"
           "复合列表使用 YAML。拼错的参数名会直接报错，不会被静默忽略。")
-    for sec in _SECTIONS:
+    for sec in SECTION_TITLES:
         _section_form(sec)
-    with st.expander("高级：直接编辑 YAML"):
-        text = st.text_area("算例 YAML", yaml.safe_dump(st.session_state["case_dict"], allow_unicode=True, sort_keys=False),
+    with st.expander("高级 · 编辑 APS 参数"):
+        original = st.session_state["case_dict"]
+        editable = {k: v for k, v in original.items() if k == "name" or k in SECTION_TITLES}
+        text = st.text_area("算例 YAML", yaml.safe_dump(editable, allow_unicode=True, sort_keys=False),
                             height=400, key=f"yaml_{st.session_state['ver']}")
         if st.button("应用 YAML"):
-            _load_into_state(yaml.safe_load(text), Path(st.session_state["base_dir"]))  # same source, edited
+            edited = yaml.safe_load(text)
+            if not isinstance(edited, dict) or set(edited) - ({"name"} | SECTION_TITLES.keys()):
+                st.error("请按上方分组填写 APS 算例参数。")
+                return
+            preserved = {k: v for k, v in original.items() if k not in editable}
+            _load_into_state({**preserved, **edited}, Path(st.session_state["base_dir"]))
             st.rerun()
 
 
@@ -4789,10 +3036,9 @@ def _history_run_detail(run: pd.Series, task_names: dict[str, str]) -> None:
              f"{run['case']} · {run.get('finished') or '完成时间未知'} · {run.get('status') or '状态未知'} · "
              f"耗时 {_format_number(metadata.get('runtime_s'), 1)} s")
 
-    replayable = task in {"layout_value", "layout_opt", "aps", "snapshot", "realtime", "annual", "cloud_compare",
-                          "pareto", "uniformity", "validate", "layout", "aps_refinement", "soltrace_export",
-                          "validation_suite", "solver_benchmark", "layout_tradeoff", "scenarios", "scenario_aps",
-                          "preference_trial", "shading_check", "sunbins", "fetch_weather"}
+    # Old benchmarks can contain a layout search, so only replay explicit APS benchmarks.
+    replayable = task in task_names and (task != "solver_benchmark" or
+                                         (metadata.get("arguments") or {}).get("part") == "inner")
     if task == "realtime" and (directory / "realtime_frames.npz").is_file():
         cached = st.session_state.get("history_realtime")
         if not cached or cached.get("run_dir") != directory:
@@ -4894,17 +3140,20 @@ def _history_run_detail(run: pd.Series, task_names: dict[str, str]) -> None:
 
 def page_runs(case) -> None:
     _hero("可追溯", "运行记录", "每次仿真的输入、图表、表格和逐镜结果都可从运行目录恢复。选择历史运行以完整浏览或复算。")
-    runs = wf.list_runs(RESULTS)
-    if runs.empty:
-        st.info("还没有运行记录")
-        return
-    task_names = {"layout_value": "年度布局比较", "layout": "镜场生成", "snapshot": "单时刻基准", "aps": "APS 瞄准优化",
-                  "realtime": "云影回放", "annual": "全年评估", "layout_opt": "布局优化",
+    task_names = {"snapshot": "单时刻基准", "aps": "APS 瞄准优化", "realtime": "云影回放",
                   "uniformity": "均匀受热分析", "validate": "光线追迹校验", "pareto": "功率–均匀度曲线",
-                  "soltrace_export": "SolTrace 对标导出", "shading_check": "遮挡筛选复核", "sunbins": "代表太阳位置",
-                  "aps_refinement": "瞄准点加密", "scenario_aps": "年度工况 APS", "cloud_compare": "云影对比",
-                  "validation_suite": "压力工况复核", "solver_benchmark": "求解器对比", "layout_tradeoff": "布局权衡",
-                  "scenarios": "年度工况生成", "fetch_weather": "下载气象数据", "preference_trial": "偏好试算"}
+                  "soltrace_export": "SolTrace 对标导出", "shading_check": "遮挡筛选复核",
+                  "aps_refinement": "瞄准点加密", "cloud_compare": "云影对比",
+                  "validation_suite": "压力工况复核", "solver_benchmark": "求解器对比",
+                  "fetch_weather": "下载气象数据"}
+    runs = wf.list_runs(RESULTS)
+    runs = runs[runs["task"].isin(task_names)]
+    # Historical reports of other optimizer types stay on disk.
+    runs = runs[~((runs["task"] == "solver_benchmark") &
+                  runs["path"].map(lambda path: (Path(path) / "layout_benchmark.csv").exists()))]
+    if runs.empty:
+        st.info("还没有 APS 运行记录")
+        return
     status_names = {"done": "已完成", "ok": "约束通过", "margin_reduced": "用到安全裕度", "infeasible": "不可执行",
                     "uniformity_infeasible": "均匀度未达标", "capacity_shortfall": "场地容量不足",
                     "constraint_violation": "几何约束不满足"}
@@ -4971,11 +3220,11 @@ def _memory_estimate() -> tuple[int | None, int | None, int | None]:
 
 
 def _workers_now() -> int:
-    """Parallel processes the scenario-level jobs will use (the case's layout setting, or the depth's choice)."""
+    """Resource preference shared by APS requests in this session."""
     from cspaps.parallel import n_workers
 
     try:
-        return n_workers(int(st.session_state["case_dict"].get("layout_opt", {}).get("workers", 1)))
+        return n_workers(int(os.environ.get("CSPAPS_WORKERS", 1)))
     except Exception:  # noqa: BLE001
         return 1
 
@@ -5012,7 +3261,7 @@ def _resources() -> None:
             mode = st.radio("计算设备", ["gpu", "cpu"], index=0 if current else 1, horizontal=True, key="compute_device",
                             format_func={"gpu": "GPU 加速", "cpu": "仅 CPU"}.get,
                             help="GPU 加速：光斑核、细网格复核、热流图、阴影遮挡和均匀度局部搜索在显卡上算；"
-                                 "结果与 CPU 相差在舍入以内，比较布局时不要混用两种结果。")
+                                 "结果与 CPU 相差在舍入以内，比较方案时请使用同一计算设备。")
             chosen = []
             if mode == "gpu":
                 chosen = st.multiselect("使用哪些显卡", ids, default=current or ids, format_func=lambda i: f"GPU {i}",
@@ -5072,9 +3321,6 @@ def _resources() -> None:
                        f"预留 {reserve_floor(mem[1]) / 2 ** 30:.1f} GiB 系统内存）。")
         if int(w) != w_now:
             os.environ["CSPAPS_WORKERS"] = str(int(w))  # the depths use it too
-            data = st.session_state["case_dict"]
-            data.setdefault("layout_opt", {})["workers"] = int(w)
-            data.setdefault("annual", {})["workers"] = int(w)
             st.session_state["ver"] += 1
             st.rerun()
         gpus = backend.selected_gpus()
@@ -5102,6 +3348,8 @@ def _case_candidates() -> list[Path]:
             continue
         for p in sorted(root.rglob("*.y*ml")):
             r = p.resolve()
+            if "hami_phase1" in p.parts or "wrong_site" in p.parts:
+                continue
             if p.suffix.lower() in (".yaml", ".yml") and r not in seen and "test_results" not in p.parts:
                 seen.add(r)
                 out.append(p)
@@ -5213,7 +3461,7 @@ def _missing_files_panel() -> None:
         case = case_from_dict(copy.deepcopy(st.session_state["case_dict"]), base_dir=st.session_state["base_dir"])
     except Exception:  # noqa: BLE001 - an invalid case is reported elsewhere
         return
-    missing = case.missing_files()
+    missing = [item for item in case.missing_files() if not item[0].startswith("scenarios.")]
     if not missing:
         return
     base = Path(st.session_state["base_dir"])
@@ -5239,7 +3487,7 @@ def _missing_files_panel() -> None:
 
 
 def main() -> None:
-    st.set_page_config(page_title="CSP-APS · 镜场与瞄准优化", page_icon="☀", layout="wide",
+    st.set_page_config(page_title="CSP-APS · 镜场瞄准优化", page_icon="☀", layout="wide",
                        initial_sidebar_state="expanded")
     from cspaps.memguard import prefer_oom_kill
 
@@ -5254,7 +3502,7 @@ def main() -> None:
         st.session_state["page"] = PAGES[0]
     with st.sidebar:
         st.markdown('<div class="cs-brand"><span class="cs-logo" aria-hidden="true"></span>'
-                    '<div><div class="name">CSP-APS</div><div class="sub">HELIOSTAT FIELD · AIMING · LAYOUT</div></div></div>',
+                    '<div><div class="name">CSP-APS</div><div class="sub">HELIOSTAT AIMING</div></div></div>',
                     unsafe_allow_html=True)
         st.markdown('<div style="height:.4rem"></div>', unsafe_allow_html=True)
         page = st.radio("工作区", PAGES, key="page", format_func=PAGE_LABELS.get, label_visibility="collapsed")
@@ -5268,7 +3516,7 @@ def main() -> None:
                 f'<div class="cs-side-card"><b>当前算例</b>　{escape(case.name)}<br>'
                 f'{case.site.latitude:.3f}°N · {case.site.longitude:.3f}°E · {escape(case.site.timezone)}<br>'
                 f'吸热器 Ø{case.receiver.diameter:g} × {case.receiver.height:g} m · {case.receiver.n_panels} 管屏<br>'
-                f'通量上限 {case.receiver.max_flux_kw_m2:g} kW/m² · 瞄准目标 {escape(goal)}</div>',
+                f'AFD {case.receiver.max_flux_kw_m2:g} kW/m² · 瞄准目标 {escape(goal)}</div>',
                 unsafe_allow_html=True)
             st.download_button("保存当前参数 (YAML)", case.to_yaml().encode("utf-8"), file_name=f"{case.name}.yaml")
         else:
@@ -5276,8 +3524,12 @@ def main() -> None:
         _case_loader()
         _resources()
         st.caption(f"结果目录 {RESULTS}")
+    if case and case.name == "hami_phase1":
+        st.info("哈密一期使用专用扇区求解器，联动复核 AFD、两路串联盐温和整镜投撤。请在项目目录运行 cspaps gui。")
+        st.link_button("打开本机哈密 APS", "http://localhost:8765/")
+        return
     _missing_files_panel()
-    {"总览": page_overview, "瞄准优化": page_aps, "布局优化": page_layout, "云影回放": page_replay,
+    {"总览": page_overview, "瞄准优化": page_aps, "云影回放": page_replay,
      "光学校验": page_optics, "参数设置": page_parameters, "运行记录": page_runs, "方法与理论": page_theory}[page](case)
 
 

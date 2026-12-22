@@ -1,0 +1,14 @@
+afd:
+  source: synthetic
+  preset_version: hami-study-v1
+  severity: S3
+  profile: P3
+  beta: 0.10
+  scope: all_panels
+  background: S3-P0
+  basis: incident
+  unit: kW/m2
+  margin: 0.05
+  solver_reserve: 0.012
+  state_modifier: off_fixed
+  initial_state: recompute_static

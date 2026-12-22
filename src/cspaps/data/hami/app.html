@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>哈密一期 · APS 瞄准控制台</title>
+<style>/*CSS*/</style>
+</head>
+<body>
+<header>
+  <div class="brand"><svg viewBox="0 0 44 44" width="40" height="40" fill="none" aria-hidden="true">
+    <path d="M4 36L22 5L40 36H32L22 18L12 36Z" fill="#64f4da"/>
+    <path d="M4 36H40M9 28L22 35L35 28" stroke="#64f4da" stroke-width="2.3"/>
+    <circle cx="22" cy="28" r="3.6" fill="#ffc56b"/></svg><div>HELIOS <b>APS</b><small>哈密一期 · 50 MW</small></div></div>
+  <nav aria-label="瞄准策略">
+    <button data-mode="static"><i data-icon="target"></i>静态瞄准</button>
+    <button data-mode="dynamic" class="chosen"><i data-icon="wave"></i>动态调度</button>
+  </nav>
+  <div class="actions"><span class="status"><i></i>仿真回放</span><a id="afdLab" href="/afd" hidden>AFD 场景 ↗</a><button id="settings" title="工况与模型" aria-label="工况与模型"><i data-icon="settings"></i><span>工况</span></button>
+  <button id="download" title="导出当前帧的逐镜瞄准点" aria-label="导出当前帧的逐镜瞄准点"><i data-icon="download"></i></button></div>
+</header>
+<main>
+  <div class="heading">
+    <div class="title"><h1 id="heading">镜场瞄准调度</h1><div class="timestamp"><i data-icon="clock"></i><span id="timeText"></span><span>UTC+8</span></div></div>
+    <div class="inline"><div class="seg" id="weather"><button data-cloud="moving">移动云影</button><button data-cloud="sudden">突发云散</button></div>
+    <div class="select"><select id="strategy" aria-label="比较策略"></select><i data-icon="down"></i></div></div>
+  </div>
+  <section class="workspace">
+    <div class="viewport">
+      <div class="scene" id="sceneHost">
+        <canvas id="field" aria-label="可旋转的哈密三维镜场，拖动旋转，滚轮缩放"></canvas>
+        <img hidden id="render" alt="Blender 当前调度扇区渲染">
+        <div class="float top">
+          <div class="seg camera" aria-label="相机视角">
+            <button data-view="field" class="chosen"><i data-icon="box"></i>镜场</button>
+            <button data-view="top">俯视</button>
+            <button data-view="tower">吸热器</button>
+            <button data-view="blender" hidden>Blender</button>
+          </div>
+          <button id="expand" class="square" aria-label="放大或还原视图" title="放大或还原视图"><i data-icon="expand"></i></button>
+        </div>
+        <div class="tools">
+          <button id="zoomIn" aria-label="放大" title="放大"><i data-icon="plus"></i></button>
+          <button id="zoomOut" aria-label="缩小" title="缩小"><i data-icon="minus"></i></button>
+          <button id="reset" aria-label="重置视角" title="重置视角"><i data-icon="home"></i></button>
+          <button id="beam" aria-label="反射光束" title="显示或隐藏反射光束" aria-pressed="true"><i data-icon="rays"></i></button>
+        </div>
+        <div class="legend" id="legend"></div>
+        <button id="lens" hidden>切换全场</button>
+        <div class="floatingTip" id="tip" hidden></div>
+      </div>
+      <div class="metrics">
+        <div><label>吸收功率 <em id="delta"></em></label><strong id="mw"></strong><small>MWₜₕ</small></div>
+        <div><label>峰值 / AFD <em id="warning"></em></label><strong id="afd"></strong><small>%</small></div>
+        <div><label>投入定日镜 <em id="net"></em></label><strong id="on"></strong><small id="total"></small></div>
+        <div><label id="transLabel">扇区透过率</label><strong id="trans"></strong><small id="transUnit">%</small></div>
+      </div>
+    </div>
+    <aside>
+      <section class="card aim">
+        <div class="cardTitle"><h2><i data-icon="target"></i>管屏瞄准点</h2><div class="select"><select id="panel" aria-label="查看扇区"></select><i data-icon="down"></i></div></div>
+        <div class="pointRow">
+          <canvas id="detail" aria-label="所选管屏入射热流与起始点轨迹"></canvas>
+          <div class="coords"><label>方位角</label><div><strong id="az"></strong><small>°</small><em id="da"></em></div>
+            <label>瞄准高度</label><div><strong id="height"></strong><small>m</small><em id="dz"></em></div>
+            <div class="key"><span class="cross"></span>当前点 <span class="dot"></span><span id="refLabel">起始点</span></div>
+          </div>
+        </div>
+        <div class="flux"><span>0</span><div></div><span id="scale">1000 kW/m²</span></div>
+      </section>
+      <section class="card salt">
+        <div class="cardTitle"><h2><i data-icon="route"></i>串联盐路</h2><span class="muted">入口 290°C</span></div>
+        <div id="routeA"></div><div id="routeB"></div>
+        <div id="selectedHeat"></div>
+        <div id="thermalPeak" hidden></div>
+      </section>
+    </aside>
+  </section>
+  <section class="playback card" id="playback">
+    <div class="eventLine">
+      <div id="events" role="group" aria-label="关键时刻"></div>
+      <div id="actionsNow" aria-label="本帧投撤镜数"></div>
+    </div>
+    <div class="transport">
+      <button id="prev" aria-label="上一帧" title="上一帧"><i data-icon="prev"></i></button>
+      <button id="play" aria-label="播放"><i data-icon="play"></i></button>
+      <button id="next" aria-label="下一帧" title="下一帧"><i data-icon="next"></i></button>
+      <div class="timer"><span id="elapsed"></span><span id="duration"></span></div>
+      <div class="track">
+        <canvas id="timeline" aria-label="扇区透过率与回放进度"></canvas>
+        <input type="range" id="seek" min="0" max="44" value="22" step="1" aria-label="调度回放时间">
+      </div>
+      <select id="speed" aria-label="播放速度"><option>1×</option><option>5×</option><option>15×</option><option selected>30×</option><option>60×</option></select>
+      <button id="restart" aria-label="从头播放" title="从头播放"><i data-icon="restart"></i></button>
+    </div>
+  </section>
+  <section id="staticRow" class="card" hidden><div class="cardTitle"><h2>扇区起始点</h2><span class="muted">选择管屏查看瞄准点与入射热流</span></div><div id="allPanels"></div></section>
+  <footer><span id="context"></span><span>模拟 AFD，仅用于研究，未经哈密厂方核准</span></footer>
+</main>
+<dialog id="config">
+  <form id="runForm">
+    <div class="cardTitle"><h2>APS 工况</h2><button type="button" id="closeConfig" aria-label="关闭工况"><i data-icon="close"></i></button></div>
+    <div class="formRow"><label>起始时刻 · 北京时间<input type="datetime-local" id="start" required></label>
+    <label>初始 DNI · W/m²<input id="dni" type="number" min="1" max="1500" required step="any"></label></div>
+    <label>云影调度扇区<select id="controlled"></select></label>
+    <p id="modelInfo"></p><p>当前屏起始点由静态 APS 求得。动态调度按同一组云影和泵流量对比固定起始点。各镜中心射线理想命中，保留有限光斑与跨屏热流。</p>
+    <p>模拟 AFD，仅用于研究，未经哈密厂方核准</p>
+    <a id="afdConfig" hidden href="/afd">选择 AFD 场景和批量对比 ↗</a>
+    <p id="calculation" role="status"></p>
+    <div class="dialogActions"><a href="/snapshot" download="Hami-APS.html" id="offline">保存离线回放</a><button type="submit" id="run">重新求解</button></div>
+  </form>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<script>
+"use strict";
+const DATA=/*DATA*/;
+const $=id=>document.getElementById(id);
+const M=DATA.meta, panels=M.panels, RAD=Math.PI/180;
+const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
+const fmt=(x,n=2)=>Number(x).toFixed(n);
+const signed=(x,n=2)=>Math.abs(x)<.5*10**(-n)?fmt(0,n):(x>0?'+':'')+fmt(x,n);
+const count=x=>x.toLocaleString('en-US');
+const clock=sec=>String(Math.floor(sec/60)).padStart(2,'0')+':'+String(sec%60).padStart(2,'0');
+/*SCENE*/
+/*APS*/
+</script>
+</body></html>

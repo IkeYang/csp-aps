@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cspaps"
 version = "0.9.0"
-description = "Heliostat field layout and aim-point strategy (APS) optimization for solar towers with a cylindrical receiver"
+description = "Aim-point strategy (APS) simulation and verification for solar towers"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -14,6 +14,7 @@ dependencies = [
     "pvlib>=0.10",
     "pyyaml>=6.0",
     "matplotlib>=3.7",
+    "pillow>=10.0",
     "scipy>=1.10",
     # compiled solver loops (bit-identical to the numpy code; without it the numpy path runs)
     "numba>=0.59",
@@ -36,7 +37,10 @@ cspaps = "cspaps.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-cspaps = ["data/*.yaml", "data/*.csv", "data/wrong_site/*.yaml", "data/wrong_site/*.csv"]
+cspaps = ["data/*.yaml", "data/*.csv", "data/wrong_site/*.yaml", "data/wrong_site/*.csv",
+          "data/hami/*.html", "data/hami/*.css", "data/hami/*.js",
+          "data/twin/*.html", "data/twin/*.css", "data/twin/*.js",
+          "data/twin5/*.html", "data/twin5/*.css", "data/twin5/*.js", "data/twin5/*.svg", "data/twin5/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

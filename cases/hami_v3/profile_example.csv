@@ -1,0 +1,5 @@
+panel,u,value,unit,type,forbidden
+E1,0,850,kW/m2,absolute,false
+E1,0.25,900,kW/m2,absolute,false
+E1,0.75,1100,kW/m2,absolute,false
+E1,1,1150,kW/m2,absolute,false

@@ -1,0 +1,10 @@
+{
+  "style": "custom",
+  "duration": 2,
+  "width": 640,
+  "fps": 12,
+  "samples": 4,
+  "speed": 15,
+  "start": 80,
+  "cameras": ["7", "5"]
+}

@@ -32,13 +32,13 @@ from .field import Field, build_field, generate, save_layout_csv
 from .layout_opt import design_spacing, optimize_layout, resolve_layout_opt_case, validate_layout
 from .mcrt import compare, convergence, trace_repeated
 from .plotting import (
-    plot_annual_monthly, plot_flux_compare, plot_flux_map, plot_history, plot_layout,
-    plot_realtime, plot_sun_bins, plot_uniformity_curve,
+    plot_flux_compare, plot_flux_map, plot_history, plot_layout,
+    plot_realtime, plot_uniformity_curve,
 )
 from .realtime import run_realtime
 from .receiver import build_grid, surface_point
 from .shading import compare_screening
-from .simulate import LOSSES, annual, evaluate, sun_state
+from .simulate import LOSSES, evaluate, sun_state
 from .uniformity import edge_band_bound, region_of_grid, sweep, uniformity_metrics
 
 Progress = Callable[[str], None]
@@ -725,37 +725,6 @@ def load_realtime_run(folder: str | Path) -> dict:
     return {"summary": summary, "files": files, "result": result, "field": fld, "run_dir": folder}
 
 
-def task_annual(case: Case, base: str | Path, method: str | None = None, aiming: str | None = None,
-                progress: Progress | None = None) -> dict:
-    t0 = _time.perf_counter()
-    out = out_dir(base, case, "annual")
-    fld = build_field(case)
-    res = annual(case, fld, method=method, aiming=aiming,
-                 progress=(lambda i, n: progress(f"sun state {i}/{n}")) if progress else None)
-    tag = f"annual_{res.method}_{res.aiming}"
-    files = {
-        "summary_json": out / f"{tag}.json",
-        "timeseries_csv": out / f"{tag}_timeseries.csv",
-        "heliostats_csv": out / f"{tag}_heliostats.csv",
-        "efficiency_png": out / f"{tag}_efficiency.png",
-    }
-    summary = {"case": case.name, "n_heliostats": fld.n,
-               "mirror_area_m2": round(fld.n * case.heliostat.area, 1), **res.summary(), **_dropped_note(fld)}
-    _json(files["summary_json"], summary)
-    res.timeseries.to_csv(files["timeseries_csv"], index=False)
-    pd.DataFrame({"id": fld.ids, "x": fld.xyz[:, 0], "y": fld.xyz[:, 1], "z": fld.xyz[:, 2],
-                  "energy_mwh": res.heliostat_energy_mwh, "annual_efficiency": res.heliostat_efficiency}
-                 ).to_csv(files["heliostats_csv"], index=False)
-    plot_layout(fld, case.receiver, files["efficiency_png"], values=res.heliostat_efficiency,
-                label="Annual optical efficiency", boundary=case.field.boundary,
-                title="Annual optical efficiency per heliostat")
-    if res.timeseries["time"].notna().any():
-        files["monthly_png"] = out / f"{tag}_monthly.png"
-        plot_annual_monthly(res.timeseries, files["monthly_png"])
-    finish(out, "annual", summary, {"method": method, "aiming": aiming}, t0)
-    return {"summary": _clean(summary), "files": files, "result": res, "run_dir": out}
-
-
 def task_optimize_layout(case: Case, base: str | Path, progress: Progress | None = None,
                          cancel: Callable[[], bool] | None = None) -> dict:
     t0 = _time.perf_counter()
@@ -1096,9 +1065,9 @@ def task_shading_check(case: Case, base: str | Path) -> dict:
     fld = build_field(case)
     r = np.hypot(fld.xyz[:, 0] - case.receiver.center[0], fld.xyz[:, 1] - case.receiver.center[1])
     year = case.annual.year
-    hourly = sun.hourly_samples(case)
-    low_i = int(np.argmin(hourly.elevation))
-    low_time = hourly.times[low_i]
+    from .validation import low_sun_time
+
+    low_time, _, _ = low_sun_time(case, year)
     near = fld.xyz[r <= np.quantile(r, 0.3)]
     far = fld.xyz[r >= np.quantile(r, 0.8)]
     try:
@@ -1112,7 +1081,10 @@ def task_shading_check(case: Case, base: str | Path) -> dict:
              ("edge_aiming_noon", near, f"{year}-03-20 12:30", case.receiver.top - 0.1)]
     rows = []
     for name, xyz, t, z_aim in cases:
-        ts, el, az, _ = sun_state(case, t)
+        # Geometry verification does not require a full weather record.
+        times = sun.to_times(t, case.site.timezone)
+        elevation, azimuth = sun.solar_position(times, case.site)
+        ts, el, az = times[0], float(elevation[0]), float(azimuth[0])
         s = sun.sun_vector(el, az)
         a_az, a_z = default_aim(case.receiver, xyz)
         if z_aim is not None:
@@ -1127,45 +1099,6 @@ def task_shading_check(case: Case, base: str | Path) -> dict:
                "cases": rows}
     _json(files["summary_json"], summary)
     finish(out, "shading_check", summary, t0=t0)
-    return {"summary": _clean(summary), "files": files, "run_dir": out}
-
-
-def task_sunbins(case: Case, base: str | Path, n_bins: int | None = None, check: bool = False,
-                 methods: list[str] | None = None) -> dict:
-    """Representative sun positions; with ``check`` the annual-energy error of 20/30/40 bins and the grid vs hourly."""
-    t0 = _time.perf_counter()
-    out = out_dir(base, case, "sunbins")
-    hourly = sun.hourly_samples(case)
-    bins = sun.sun_bins(hourly, n_bins or case.annual.n_sun_bins, dni_bands=case.annual.dni_bands,
-                        weighting=case.annual.representative_dni)
-    files = {"bins_csv": out / "sun_bins.csv", "bins_png": out / "sun_bins.png", "summary_json": out / "sun_bins.json"}
-    pd.DataFrame({"elevation_deg": bins.elevation, "azimuth_deg": bins.azimuth, "dni_w_m2": bins.dni,
-                  "weight_h": bins.weight_h, "actual_hours": bins.actual_hours,
-                  "dni_energy_kwh_m2": bins.dni * bins.weight_h / 1e3,
-                  "hourly_members": bins.members}).to_csv(files["bins_csv"], index=False)
-    plot_sun_bins(hourly, bins, files["bins_png"])
-    summary = {"n_hourly_samples": len(hourly), "n_bins": len(bins), "annual_dni_kwh_m2": round(hourly.dni_hours, 1),
-               "sampling": sun.sampling_record(case, bins, "n/a")}
-    if check:
-        fld = build_field(case)
-        t = _time.perf_counter()
-        e_h = annual(case, fld, samples=hourly, with_flux=False).energy_mwh["intercept"]
-        rows = [{"method": "hourly", "n_states": len(hourly), "energy_mwh": e_h, "error_pct": 0.0,
-                 "runtime_s": _time.perf_counter() - t}]
-        variants = [("sun_bins", k) for k in (20, 30, 40)] + [("sun_grid", None)]
-        for name, k in variants:
-            smp = sun.sun_bins(hourly, k, weighting=case.annual.representative_dni) if name == "sun_bins" else sun.sun_grid(
-                hourly, case.annual.grid_elevation_step_deg, case.annual.grid_azimuth_step_deg,
-                weighting=case.annual.representative_dni)
-            t = _time.perf_counter()
-            e = annual(case, fld, samples=smp, with_flux=False, workers=1).energy_mwh["intercept"]
-            rows.append({"method": name if k is None else f"{name}_{k}", "n_states": len(smp), "energy_mwh": e,
-                         "error_pct": 100 * (e / e_h - 1), "runtime_s": _time.perf_counter() - t})
-        summary["center_aiming_error_vs_hourly"] = rows
-        files["check_csv"] = out / "sun_bins_check.csv"
-        pd.DataFrame(rows).to_csv(files["check_csv"], index=False)
-    _json(files["summary_json"], summary)
-    finish(out, "sunbins", summary, {"n_bins": n_bins, "check": check, "methods": methods}, t0=t0)
     return {"summary": _clean(summary), "files": files, "run_dir": out}
 
 
@@ -1424,15 +1357,13 @@ def replay_layout_value(folder, base, progress=None, cancel=None):
 
 
 def replay_run(folder, base, progress=None, cancel=None):
-    """Re-run a saved task with its frozen case and recorded arguments into a new run directory."""
+    """Re-run an APS task with its frozen inputs. Archived planning jobs are read-only."""
     folder = Path(folder).resolve()
     run = json.loads((folder / "run.json").read_text(encoding="utf-8"))
     case = load_case(folder / "inputs_case.yaml")
     args = run.get("arguments") or {}
     task = run.get("task")
 
-    if task == "layout_value":
-        return replay_layout_value(folder, base, progress=progress, cancel=cancel)
     if task in ("aps", "snapshot"):
         return task_aim(case, base, args["time"], method=args.get("method"), dni=args.get("dni"),
                         dni_map=args.get("dni_map"), forecast_dni_map=args.get("forecast_dni_map"),
@@ -1444,12 +1375,8 @@ def replay_run(folder, base, progress=None, cancel=None):
                                    progress=progress, dni=args.get("dni"),
                                    forecast_dni_map=args.get("forecast_dni_map"),
                                    azimuth_span=args.get("azimuth_span"))
-    if task == "layout_opt":
-        return task_optimize_layout(case, base, progress=progress, cancel=cancel)
     if task == "realtime":
         return task_realtime(case, base, progress=progress)
-    if task == "annual":
-        return task_annual(case, base, method=args.get("method"), aiming=args.get("aiming"), progress=progress)
     if task == "cloud_compare":
         return task_cloud_compare(case, base, args["time"], n_clouds=args.get("n_clouds", 2),
                                   radius_m=tuple(args.get("radius_m", (60.0, 140.0))),
@@ -1474,34 +1401,17 @@ def replay_run(folder, base, progress=None, cancel=None):
         return task_validation_suite(case, base, keys=args.get("keys"), rays=args.get("rays"),
                                      seeds=args.get("seeds"), year=args.get("year", 2025),
                                      soltrace=args.get("soltrace", True), progress=progress)
-    if task == "solver_benchmark":
+    if task == "solver_benchmark" and args.get("part", "inner") == "inner":
         return task_solver_benchmark(case, base, part=args.get("part", "inner"),
                                      n_states=args.get("n_states", 6), budget_s=args.get("budget_s", 60.0),
                                      seeds=tuple(args.get("seeds", (1, 2))),
                                      limit_factor=args.get("limit_factor"), methods=args.get("methods"),
                                      max_evals=args.get("max_evals"), lam_aps=args.get("lambda_aps"),
                                      progress=progress)
-    if task == "layout_tradeoff":
-        return task_layout_tradeoff(case, base, lambdas=args.get("lambdas"), params=args.get("params"),
-                                    progress=progress)
-    if task == "scenarios":
-        return task_scenarios(case, base, n=args.get("n"))
-    if task == "scenario_aps":
-        return task_scenario_aps(case, base, args["scenario_id"], scenarios_dir=args.get("scenarios_dir"),
-                                 layout=args.get("layout"), lam_aps=args.get("lam_aps"))
-    if task == "preference_trial":
-        return task_preference_trial(case, base, scenario_id=args.get("scenario_id"),
-                                     lambdas=tuple(args.get("lambdas", (0.0, None))),
-                                     layout=args.get("layout", "initial"), scenarios_dir=args.get("scenarios_dir"))
     if task == "shading_check":
         return task_shading_check(case, base)
-    if task == "sunbins":
-        return task_sunbins(case, base, n_bins=args.get("n_bins"), check=args.get("check", False),
-                            methods=args.get("methods"))
     if task == "fetch_weather":
         return task_fetch_weather(case, base, year=args.get("year"))
-    if task == "layout":
-        return task_layout(case, base)
     raise ValueError(f"This run cannot be replayed from its recorded inputs: {task}")
 
 
